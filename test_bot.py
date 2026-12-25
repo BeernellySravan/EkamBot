@@ -11,7 +11,7 @@ from pydantic import ValidationError
 import app as service
 from database import Source, options
 from engine import join_tree, query
-from language import local_plan, role
+from language import find_label, local_plan, role, unknown_description
 from planner import Plan, Rule, validate
 
 
@@ -116,6 +116,31 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         sid = await self.register("A")
         with patch.object(service, "answer_locally", return_value="a" * 1001):
             self.assertTrue((await self.ask(sid, "hello"))["handoff"])
+
+    async def test_optional_planner_timeout_recovers_locally(self):
+        sid = await self.register("source")
+        with (
+            patch.dict(os.environ, {"MODEL_KEY": "unused", "USE_MODEL": "1"}),
+            patch.object(service, "plan_question", side_effect=TimeoutError) as planner,
+            patch.object(service, "answer_locally", return_value="From PostgreSQL"),
+        ):
+            self.assertEqual((await self.ask(sid, "Open workshops"))["answer"], "From PostgreSQL")
+            planner.assert_awaited_once()
+
+    async def test_default_does_not_contact_model(self):
+        sid = await self.register("source")
+        with (
+            patch.object(service, "plan_question") as planner,
+            patch.object(service, "answer_locally", return_value="From PostgreSQL"),
+        ):
+            self.assertFalse((await self.ask(sid, "Open workshops"))["handoff"])
+            planner.assert_not_awaited()
+
+    async def test_contract_has_only_two_routes(self):
+        self.assertEqual(
+            {(r.path, tuple(r.methods)) for r in service.app.routes},
+            {("/chat", ("POST",)), ("/connect", ("POST",))},
+        )
 
     async def test_orphaned_variant_and_handoff_reset(self):
         sid = await self.register("first")
@@ -228,6 +253,24 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(plan.op, "sum")
         self.assertEqual(plan.metric, "trips.seats_left")
         self.assertIn("2027-03-08", [f.value for f in plan.filters])
+
+    def test_size_disambiguation_and_missing_measurement(self):
+        size = find_label("4 person tent", ["Tent", "4 person", "2 person"], "size")
+        self.assertEqual(size, "4 person")
+        self.assertTrue(
+            unknown_description(
+                "9 seater van",
+                {"v.s": "size"},
+                {"v.s": Rule(field="v.s", op="contains", value="seater")},
+            )
+        )
+
+    def test_record_followup_does_not_cross_a_change_in_subject(self):
+        from language import only_recent_record
+
+        ref = r"booking (\d+)"
+        self.assertEqual(only_recent_record(["Booking 31", "What is its status?"], ref), "31")
+        self.assertIsNone(only_recent_record(["Booking 31", "Find a ferry"], ref))
 
 
 if __name__ == "__main__":

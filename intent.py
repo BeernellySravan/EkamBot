@@ -6,6 +6,13 @@ from decimal import Decimal
 
 from planner import Rule
 
+QUANTITIES = {
+    word: n
+    for n, word in enumerate(
+        "one two three four five six seven eight nine ten eleven twelve".split(), start=1
+    )
+}
+
 
 def date_value(message):
     relative = re.search(r"\b(today|tomorrow|yesterday|aaj)\b", message, re.I)
@@ -132,7 +139,8 @@ def select_operation(src, tags, p, text, price, unit):
         if len(target) == 1:
             return aggregate("max" if re.search("largest|maximum", text) else "min", target[0])
     count = re.search(
-        r"\b(how many|(?<!part )(?<!model )number of|count|kitne(?! ka| ki| ke))\b", text
+        r"\b(how many|(?<!part )(?<!model )(?<!phone )(?<!contact )(?<!mobile )number of|count|kitne(?! ka| ki| ke))\b",
+        text,
     )
     if (
         unit
@@ -214,8 +222,12 @@ def select_operation(src, tags, p, text, price, unit):
             if amount:
                 p.limit = max(1, min(40, int(amount[1])))
         qty = re.search(
-            r"\b(?:for|buy|want|need)\s+(\d+)\b(?!\s*(?:seater|door|cm|ft|inch|kg|gb|guest))", text
+            r"\b(?:for|buy|want|need)\s+(\d+|[a-z]+)\b(?!\s*(?:seater|door|cm|ft|inch|kg|gb|guest|night|day|hour))",
+            text,
         )
-        if qty and not date_value(text) and 1 <= int(qty[1]) <= 100000:
-            p.quantity = int(qty[1])
+        if qty and not date_value(text):
+            n = int(qty[1]) if qty[1].isdigit() else QUANTITIES.get(qty[1], 1)
+            if not 1 <= n <= 100000:
+                return None
+            p.quantity = n
     return p if p.fields else None

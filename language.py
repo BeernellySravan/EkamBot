@@ -439,9 +439,52 @@ def record_query(src, tags, ref, topic, text, subject):
 def reject(text):
     return re.search(
         r"\b(?:custom|bespoke|made to order|personalized|future|new release|launch|"
-        r"coming soon|delivery time|how long.*deliver|deliver.*how long)\b",
+        r"coming soon|delivery time|how long.*deliver|deliver.*how long|"
+        r"come with extra|fit in my|restock date|when.*restock|price match|special request)\b",
         text,
     )
+
+
+def unknown_description(text, tags, filters):
+    """Reject missing qualifiers instead of pricing a broader product family."""
+    from intent import QUANTITIES
+
+    terms = {word for f in filters.values() for word in tokens(f.value)}
+    dimension = re.search(r"\b(\d+) (seater|door|gb|ft|inch|cm|kg|ml)\b", text)
+    if dimension and any(tags[k] == "size" for k in filters):
+        if not any(
+            dimension[1] in tokens(f.value) for k, f in filters.items() if tags[k] == "size"
+        ):
+            return True
+    # In 'price of the Prism camera', recognizing 'camera' alone leaves
+    # the actual subject unverified. Spelling matches are already resolved.
+    specific = re.search(
+        r"\b(?:price|cost|rate|fare|warranty) (?:of|for|on) (?:a |an |the )?([a-z]{3,})\b", text
+    )
+    if specific and any(tags[k] == "kind" for k in filters):
+        word = specific[1]
+        if (
+            word not in QUANTITIES
+            and word
+            not in terms
+            | {
+                "all",
+                "your",
+                "any",
+                "our",
+                "this",
+                "that",
+                "each",
+                "one",
+                "every",
+                "both",
+                "cheapest",
+                "new",
+            }
+            and not any(similar(word, t) for t in terms)
+        ):
+            return True
+    return False
 
 
 def local_plan(db, src, tags, messages, labels=None):
@@ -457,7 +500,11 @@ def local_plan(db, src, tags, messages, labels=None):
     refs = re.findall(reference, message.replace("#", " "), re.I)
     if len(refs) > 1:
         return None
-    if not refs and follow and re.search(r"\b(it|its|that|same|them|those|my order)\b", text):
+    if (
+        not refs
+        and follow
+        and re.search(r"\b(it|its|that|same|them|those|my order|did i pay|was i charged)\b", text)
+    ):
         previous_ref = only_recent_record(messages[:-1], reference)
         if previous_ref:
             refs = [previous_ref]
@@ -482,16 +529,37 @@ def local_plan(db, src, tags, messages, labels=None):
 
     guards = (
         (r"\b(time of day|what time|start time)\b", r"time|open|clos|hour|start"),
-        (r"\b(deliver|delivery|shipping)\b", r"delivery|shipping"),
+        (r"\b(deliver|delivery|shipping|ship to)\b", r"delivery|shipping"),
     )
     if not topic and any(
-        re.search(pattern, text) and not any(re.search(needed, k.lower()) for k in src.columns)
+        re.search(pattern, text)
+        and not any(
+            table_kind(src.owner(k)) == "public" and re.search(needed, k.lower())
+            for k in src.columns
+        )
         for pattern, needed in guards
     ):
         return None
     if labels is None:
         labels = label_values(db, src, list(label_columns(src, tags)), " ".join(messages))
     filters = lookups(src, tags, text, labels)
+    if unknown_description(text, tags, filters):
+        return None
+    if re.search(r"\b(without|except|excluding|not in)\b", text):
+        exclusions = [
+            k
+            for k, f in filters.items()
+            if tags[k] in ("color", "kind", "material", "location", "city")
+            and re.search(
+                r"\b(?:without|except|excluding|not in) (?:the )?"
+                + re.escape(norm(f.value))
+                + r"\b",
+                text,
+            )
+        ]
+        if len(exclusions) != 1 or filters[exclusions[0]].op != "=":
+            return None
+        filters[exclusions[0]].op = "!="
     feature = requested_feature(src, tags, text)
     if re.search(r"\b(?:at|in|near) (?:the )?([a-z]{3,})(?: (?:store|outlet|branch|city))?$", text):
         place = text.split()[-1]
@@ -719,17 +787,36 @@ def local_plan(db, src, tags, messages, labels=None):
     subject = re.split(
         r"\b(?:in|are|at|across|for|with|by|of all|left|remaining|unsold)\b", text, 1
     )[0]
+    if (
+        commercial
+        and kinds & {"location", "city"}
+        and unit
+        and not topic
+        and re.search(r"\b(are there|any|do you have|can i find|in stock)\b", text)
+        and not re.search(r"\b(price|rate|cost|fare)\b", text)
+    ):
+        stock = True
+        if re.search(r"\b(are there|which)\b", text) and not any(
+            tags[k] == "name" for k in filters
+        ):
+            rules.append(Rule(field=unit, op=">", value="0"))
     if re.search(r"\b(how many|number of|count|kitne)\b", subject) and re.search(
         r"\b(variant|option|style|model|type|kind|colour|color|distinct|different)\b", subject
     ):
         stock = False
         if unit and re.search(r"\b(available|in stock)\b", text):
             rules.append(Rule(field=unit, op=">", value="0"))
+    business_hours = bool(
+        re.search(r"\b(hour|timing|when.*open|when.*close)\b", text)
+        and cols("hours")
+        and not commercial
+    )
     if (
         not stock
         and not commercial
         and not topic
         and not rules
+        and not business_hours
         and not re.search(
             r"\b(price|cost|how many|list|cheapest|charge|count|average|highest|lowest|show all)\b",
             text,
@@ -737,6 +824,8 @@ def local_plan(db, src, tags, messages, labels=None):
     ):
         return None
     mode = "stock" if stock else "catalog" if commercial or price and not filters else "lookup"
+    if business_hours:
+        mode = "lookup"
     if mode == "lookup":
         fields = cols("location", "city")
         if re.search("open|clos|hour|timing|time", text):

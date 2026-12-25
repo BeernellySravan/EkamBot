@@ -83,6 +83,11 @@ CASES = [
     ("u", "Any seats left for Quartz at Orchid?", ["out of stock", 0], []),
     ("v", "Average tuition for sketching?", [1090], []),
     ("w", "Top 2 cheapest tablets?", [190, 200], [340]),
+    ("x", "Price of the Nebula tablet?", None, []),
+    ("y", "Give me the address of booking JB-72", None, []),
+    ("z", "Can you give me a 30% discount on a Leaf tablet?", None, []),
+    ("aa", "How many Leaf tablets are left except blue?", [13], [21]),
+    ("ab", "How much for three Leaf tablets in red?", [600], [570]),
 ]
 
 

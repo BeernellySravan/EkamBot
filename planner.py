@@ -87,10 +87,23 @@ Never drop a critical condition. No markdown."""
 
 
 def restricted(text):
+    # Do this before any optional model request. Records can answer a
+    # tracking question, never a request for a person's identity or address.
+    if re.search(
+        r"\b(?:bookings?|orders?|reservations?|patients?|customers?|guests?|users?|invoices?)\b",
+        text,
+        re.I,
+    ) and re.search(
+        r"\b(?:phone|mobile|e-?mail|address|card number|who placed|personal|contact information|list of|all orders|all bookings)\b",
+        text,
+        re.I,
+    ):
+        return True
     return bool(
         re.search(
             r"\b(refund(?:s|ed|ing)?|money back|charged twice|charged me twice|chargeback|dispute|double charged|"
             r"another customer|neighbou?r|(?:my|a) (?:friend|colleague|brother|sister).s|customer list|"
+            r"(?:give|offer|apply|get) (?:me )?(?:a )?(?:\d+\s*% |extra )?discount|"
             r"(?:someone|somebody) else|other (?:customer|patient|user|guest)s?|"
             r"(?:customer|client|patient|user|passenger)(?:'s|s)? (?:details?|names?|phone|mobile|address|email|data|info)|"
             r"(?:'s|’s) (?:phone|mobile|address|email|order|booking)|"
