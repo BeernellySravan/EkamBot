@@ -66,6 +66,7 @@ CASES = [
     ("f", "Does Marina have parking?", ["yes"], ["no"]),
     ("g", "How many tablet variants list for under 300?", [2], [21]),
     ("h", "How many Leaf tablets are left?", [21], [2]),
+    ("h2", "How many Leaf tablets are left across all colors?", [21], [2]),
     ("i", "How much for 3 Leaf tablets in blue?", [570], [600]),
     ("i", "And in red?", [200], ["Blue"]),
     ("j", "How many different colors of Leaf are there?", [2], []),

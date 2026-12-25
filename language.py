@@ -716,8 +716,11 @@ def local_plan(db, src, tags, messages, labels=None):
                 filters=rules,
             )
         return None
-    if re.search(r"\b(how many|number of|count|kitne)\b", text) and re.search(
-        r"\b(variant|option|style|model|type|kind|colour|color|distinct|different)\b", text
+    subject = re.split(
+        r"\b(?:in|are|at|across|for|with|by|of all|left|remaining|unsold)\b", text, 1
+    )[0]
+    if re.search(r"\b(how many|number of|count|kitne)\b", subject) and re.search(
+        r"\b(variant|option|style|model|type|kind|colour|color|distinct|different)\b", subject
     ):
         stock = False
         if unit and re.search(r"\b(available|in stock)\b", text):
