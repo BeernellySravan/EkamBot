@@ -117,6 +117,18 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(service, "answer_locally", return_value="a" * 1001):
             self.assertTrue((await self.ask(sid, "hello"))["handoff"])
 
+    async def test_orphaned_variant_and_handoff_reset(self):
+        sid = await self.register("first")
+        other = await self.register("second")
+        with patch.object(service, "answer_locally", return_value="Open") as run:
+            self.assertFalse((await self.ask(sid, "Tell me about the studios"))["handoff"])
+            self.assertTrue((await self.ask(other, "And in blue?"))["handoff"])
+            self.assertTrue((await self.ask(sid, "and 12 seats?", "empty"))["handoff"])
+            self.assertFalse((await self.ask(sid, "and 12 seats?"))["handoff"])
+            self.assertTrue((await self.ask(sid, "Please refund me"))["handoff"])
+            self.assertTrue((await self.ask(sid, "And in red?"))["handoff"])
+            self.assertEqual(run.call_count, 2)
+
 
 class PlannerTests(unittest.TestCase):
     def setUp(self):

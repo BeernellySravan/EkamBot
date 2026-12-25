@@ -31,6 +31,41 @@ def phrase(haystack, part):
     return (" " + part + " ") in (" " + haystack + " ")
 
 
+def needs_context(text):
+    """A bare change to a previous selection has no subject in a new conversation."""
+    return bool(
+        re.search(
+            r"^(?:and|aur|instead|make it|which other|just (?:at|in)|same)\b|"
+            r"\b(?:those|that one|same one|same item|of them|of it)\b|"
+            r"^(?:how many|kitne|are any)(?: are)? (?:left|remaining|available|bache)(?: there)?$",
+            norm(text),
+        )
+    )
+
+
+def is_follow_up(text):
+    return bool(
+        re.search(
+            r"^(?:and|aur|just|also|make it|what about|how about|which other|how many|how much|"
+            r"what colour|what color|in (?:red|blue|green|black|white))\b|"
+            r"\b(it|that|same|them|those|there|she|he|instead|its)\b",
+            text,
+        )
+    )
+
+
+def only_recent_record(messages, reference):
+    # End the chain when the customer starts a different topic. Never reach
+    # through a product conversation to retrieve an unrelated old order.
+    for message in reversed(messages):
+        match = re.search(reference, message.replace("#", " "), re.I)
+        if match:
+            return match[1]
+        if not is_follow_up(norm(message)):
+            break
+    return None
+
+
 def role(t, c, typ):
     c = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", c).lower().replace(" ", "_")
     t = t.lower()
@@ -280,16 +315,17 @@ def local_plan(db, src, tags, messages, labels=None):
     message = messages[-1]
     text = norm(message)
     topic = policy_topic(text)
-    follow = bool(
-        re.search(
-            r"^(and|aur|just|also|make it|what about|which other|how many|how much)|\b(it|that|same|them|those|there|she|he|instead)\b",
-            text,
-        )
-    )
-    reference = r"\b(?:order|booking|reservation|invoice|ticket)(?:\s+(?:id|no\.?|number))?\s*#?\s+([a-z]*-?\d{2,})\b"
+    follow = is_follow_up(text)
+    if len(messages) == 1 and needs_context(message):
+        return None
+    reference = r"\b(?:order|booking|reservation|invoice|ticket|appointment|shipment)(?:\s+(?:id|no\.?|number|ref|code))?\s*[:#-]?\s+([a-z]*-?\d+[a-z0-9-]*)\b"
     refs = re.findall(reference, message.replace("#", " "), re.I)
-    if not refs and follow and re.search(r"\b(it|that|same|them|those|my order)\b", text):
-        refs = re.findall(reference, " ".join(messages[:-1]).replace("#", " "), re.I)
+    if len(refs) > 1:
+        return None
+    if not refs and follow and re.search(r"\b(it|its|that|same|them|those|my order)\b", text):
+        previous_ref = only_recent_record(messages[:-1], reference)
+        if previous_ref:
+            refs = [previous_ref]
     if refs:
         return record_query(src, tags, refs[-1], topic, text)
     if reject(text):
@@ -363,7 +399,9 @@ def local_plan(db, src, tags, messages, labels=None):
         stock = False
     if follow and len(messages) > 1:
         previous = local_plan(db, src, tags, messages[:-1], labels)
-        if previous:
+        if (not previous or previous.mode in ("record", "policy")) and needs_context(text):
+            return None
+        if previous and previous.mode not in ("record", "policy"):
             old = {f.field: f for f in previous.filters}
             if previous.limit == 1 and previous.op == "rows":
                 from answers import catalog_query
@@ -384,10 +422,26 @@ def local_plan(db, src, tags, messages, labels=None):
                         "date",
                     ):
                         old[k] = Rule(field=k, value=str(v))
+            # A fresh subject drops stale restrictions. Changing a single
+            # attribute keeps the remaining selection and replaces paired IDs.
+            if any(
+                tags[k] == "name" and k in old and old[k].value != f.value
+                for k, f in filters.items()
+            ):
+                old = {k: f for k, f in old.items() if tags[k] in ("city", "location", "date")}
+            if any(
+                tags[k] in ("size", "color", "material") and k in old and old[k].value != f.value
+                for k, f in filters.items()
+            ):
+                old = {k: f for k, f in old.items() if tags[k] != "code"}
+            if any(tags[k] == "location" for k in filters):
+                old = {k: f for k, f in old.items() if tags[k] != "city"}
+            if any(tags[k] == "city" for k in filters):
+                old = {k: f for k, f in old.items() if tags[k] != "location"}
             if re.search("other|all (?:store|branch)", text):
                 old = {k: f for k, f in old.items() if tags[k] not in ("city", "location")}
             if any(
-                tags[k] == "kind" and (k not in filters or filters[k].value != f.value)
+                tags[k] == "kind" and filters[k].value != f.value
                 for k, f in old.items()
                 if k in filters
             ):

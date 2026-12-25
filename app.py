@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from answers import respond
 from database import discover, reading
-from language import local_plan, role
+from language import local_plan, role, needs_context
 from planner import plan_question, restricted, validate
 
 load_dotenv()
@@ -103,11 +103,14 @@ def answer_locally(src, messages, proposed=None):
 async def work(body, entry):
     global model_paused_until
     message = body.message.strip()
-    if not message or restricted(message):
-        return handoff()
     conversation = entry.conversation(body.session_id)
     async with conversation.lock:
         history = conversation.messages
+        # Fail closed on an unsupported or interrupted turn. A later pronoun
+        # must not silently jump back across a handoff to a stale selection.
+        conversation.messages = []
+        if not message or restricted(message) or (not history and needs_context(message)):
+            return handoff()
         messages = history + [message]
         src = entry.source
         answer = None
@@ -117,7 +120,9 @@ async def work(body, entry):
             and time.monotonic() >= model_paused_until
         ):
             try:
-                plan = await plan_question(src, [{"message": m} for m in history], message)
+                plan = await asyncio.wait_for(
+                    plan_question(src, [{"message": m} for m in history], message), timeout=12
+                )
                 if plan.mode == "handoff":
                     return handoff()
                 if not plan.anchor:
@@ -125,7 +130,7 @@ async def work(body, entry):
             except httpx.HTTPStatusError as error:
                 if error.response.status_code in (401, 403, 429):
                     model_paused_until = time.monotonic() + 60
-            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+            except (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
                 pass
         if not answer:
             answer = await asyncio.to_thread(answer_locally, src, messages)
