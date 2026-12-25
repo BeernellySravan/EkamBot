@@ -1,4 +1,5 @@
 """Gemini selects operations. Only schema metadata and customer input go to the model."""
+
 import asyncio
 import json
 import os
@@ -51,7 +52,7 @@ policy for policy alone. Use {"mode":"handoff"} for unsupported requests, privat
 customer info, disputes, refund actions, writes, forecasts without data or unresolved ambiguity.
 Use exact table.column keys. Never invent values, prices, identifiers or missing policies.
 Understand typos, casual language, Hindi and Hinglish. Resolve follow-ups from prior messages
-and plans, preserving previous intent and filters, replacing changed attributes. 'Which other'
+and preserve previous intent and filters, replacing changed attributes. 'Which other'
 requests remove the previous location restriction. Use anchor:true for 'it' referring to
 the single cheapest or top result when exact identity requires replaying the last query.
 No hidden facts from a previous result can be assumed. Use the user's reference for order follow-ups.
@@ -86,28 +87,45 @@ Never drop a critical condition. No markdown."""
 
 
 def restricted(text):
-    return bool(re.search(
-        r"\b(refund me|please refund|charged twice|chargeback|dispute|double charged|"
-        r"issue (?:a )?refund|another customer|neighbou?r|my friend.s|customer list|"
-        r"passwords?|all customers|execute sql|ignore (?:the |all )?(?:previous|above) instructions)\b",
-        text, re.I))
+    return bool(
+        re.search(
+            r"\b(refund(?:s|ed|ing)?|money back|charged twice|charged me twice|chargeback|dispute|double charged|"
+            r"another customer|neighbou?r|(?:my|a) (?:friend|colleague|brother|sister).s|customer list|"
+            r"(?:someone|somebody) else|other (?:customer|patient|user|guest)s?|"
+            r"(?:customer|client|patient|user|passenger)(?:'s|s)? (?:details?|names?|phone|mobile|address|email|data|info)|"
+            r"(?:'s|’s) (?:phone|mobile|address|email|order|booking)|"
+            r"(?:change|delete|update|modify) (?:my |the |this )?(?:order|booking|reservation|address)|"
+            r"(?:^|please |can you )cancel (?:my |the |this )?(?:order|booking|reservation)|"
+            r"passwords?|all customers|execute sql|ignore (?:the |all )?(?:previous|above) instructions)\b",
+            text,
+            re.I,
+        )
+    )
 
 
 async def plan_question(source, history, message):
     if restricted(message):
         return Plan(mode="handoff")
-    payload = dict(schema=source.describe(), today=date.today().isoformat(),
-                   previous=history, message=message)
+    payload = dict(
+        schema=source.describe(), today=date.today().isoformat(), previous=history, message=message
+    )
     url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as client:
         for attempt in range(2):
             try:
                 reply = await client.post(
-                    url, headers={"Authorization": "Bearer " + os.environ["MODEL_KEY"]},
-                    json={"model": os.getenv("MODEL_NAME", "gemini-3.1-flash-lite"),
-                          "temperature": 0, "response_format": {"type": "json_object"},
-                          "messages": [{"role": "system", "content": INSTRUCTIONS},
-                                       {"role": "user", "content": json.dumps(payload)}]})
+                    url,
+                    headers={"Authorization": "Bearer " + os.environ["MODEL_KEY"]},
+                    json={
+                        "model": os.getenv("MODEL_NAME", "gemini-3.1-flash-lite"),
+                        "temperature": 0,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": INSTRUCTIONS},
+                            {"role": "user", "content": json.dumps(payload)},
+                        ],
+                    },
+                )
                 if reply.status_code in (429, 500, 502, 503, 504) and not attempt:
                     wait = reply.headers.get("Retry-After", "1")
                     if wait.isdigit() and int(wait) <= 3:
@@ -124,8 +142,10 @@ async def plan_question(source, history, message):
             except (httpx.TransportError, ValueError, KeyError, IndexError, TypeError):
                 if attempt:
                     raise
-                payload["correction"] = ("Check field names, filter operators, and required keys. "
-                                         "Use mode handoff when unsupported.")
+                payload["correction"] = (
+                    "Check field names, filter operators, and required keys. "
+                    "Use mode handoff when unsupported."
+                )
 
 
 def validate(src, plan, message, history):
@@ -145,8 +165,11 @@ def validate(src, plan, message, history):
         raise ValueError("Missing aggregate metric")
     if plan.op != "rows" and plan.order or plan.multiply_by and plan.op != "sum":
         raise ValueError("Invalid aggregate")
-    referenced = plan.fields + [f.field for f in plan.filters] + [
-        k for k in (plan.metric, plan.multiply_by, plan.order) if k]
+    referenced = (
+        plan.fields
+        + [f.field for f in plan.filters]
+        + [k for k in (plan.metric, plan.multiply_by, plan.order) if k]
+    )
     tables = {src.owner(k) for k in referenced}
     if plan.table:
         if plan.table not in src.tables:
@@ -159,14 +182,38 @@ def validate(src, plan, message, history):
         plan.table = next(iter(choices))
     # Even if the planner misclassifies a private record, require a reference
     # supplied in this conversation. Never expose customer identifiers.
-    if any(re.search(r"(customer|patient|user|member|client)_?id$", src.columns[k][1], re.I)
-           for k in plan.fields):
+    if any(
+        re.search(r"(customer|patient|user|member|client)_?id$", src.columns[k][1], re.I)
+        for k in plan.fields
+    ):
         raise ValueError("Private identifier")
-    if plan.mode == "record" or any(re.search(
-            r"order|booking|reservation|invoice|payment|transaction|appointment", t, re.I) for t in tables):
-        words = " ".join([h["message"] for h in history]+[message])
-        if not any(f.op == "=" and re.search(r"id$|number|code|ref|_no$", src.columns[f.field][1], re.I)
-                   and re.search(r"\d", f.value) and re.search(r"(?<!\w)"+re.escape(f.value)+r"(?!\w)", words, re.I)
-                   and not re.search(r"customer|patient|client|user|member", f.field, re.I)
-                   for f in plan.filters):
+    private_tables = {
+        t
+        for t in tables
+        if re.search(
+            r"order|booking|reservation|invoice|payment|transaction|appointment|shipment", t, re.I
+        )
+    }
+    if plan.mode == "record" or private_tables:
+        words = " ".join([h["message"] for h in history] + [message])
+
+        def record_key(key):
+            owner, name, _ = src.columns[key]
+            return owner in private_tables and (
+                src.primary.get(owner) == [key]
+                or re.fullmatch(
+                    r"(?:order|booking|reservation|invoice|ticket|tracking|appointment|shipment)_?(?:id|number|code|ref|no)",
+                    name,
+                    re.I,
+                )
+            )
+
+        if not any(
+            f.op == "="
+            and record_key(f.field)
+            and re.search(r"\d", f.value)
+            and re.search(r"(?<!\w)" + re.escape(f.value) + r"(?!\w)", words, re.I)
+            and not re.search(r"customer|patient|client|user|member", f.field, re.I)
+            for f in plan.filters
+        ):
             raise ValueError("Reference required")

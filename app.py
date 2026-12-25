@@ -1,4 +1,5 @@
 """Two public endpoints. One process, concurrent requests, in-memory capabilities."""
+
 import asyncio
 import os
 import re
@@ -58,7 +59,7 @@ class RegistryEntry:
         # No await while modifying the mapping. The event loop owns this state.
         now = time.monotonic()
         for sid, chat in list(self.sessions.items()):
-            if not chat.lock.locked() and (now-chat.touched>3600 or len(self.sessions)>1024):
+            if not chat.lock.locked() and (now - chat.touched > 3600 or len(self.sessions) > 1024):
                 del self.sessions[sid]
         chat = self.sessions.setdefault(key, Conversation())
         self.sessions.move_to_end(key)
@@ -80,7 +81,8 @@ async def invalid_request(request, exc):
 async def connect(body: Connect):
     try:
         src = await asyncio.wait_for(
-            asyncio.to_thread(discover, body.db_url.get_secret_value()), timeout=53)
+            asyncio.to_thread(discover, body.db_url.get_secret_value()), timeout=53
+        )
     except Exception:
         raise HTTPException(400, "Unable to connect to this PostgreSQL source") from None
     token = secrets.token_urlsafe(32)
@@ -90,11 +92,11 @@ async def connect(body: Connect):
 
 def answer_locally(src, messages, proposed=None):
     with reading(src.config) as db:
-        tags = {k: role(*v) for k,v in src.columns.items()}
-        plan = proposed or local_plan(db,src,tags,messages)
-        if not plan or plan.mode=="handoff":
+        tags = {k: role(*v) for k, v in src.columns.items()}
+        plan = proposed or local_plan(db, src, tags, messages)
+        if not plan or plan.mode == "handoff":
             return None
-        validate(src,plan,messages[-1],[{"message":m} for m in messages[:-1]])
+        validate(src, plan, messages[-1], [{"message": m} for m in messages[:-1]])
         return respond(db, src, plan, messages[-1])
 
 
@@ -109,25 +111,28 @@ async def work(body, entry):
         messages = history + [message]
         src = entry.source
         answer = None
-        if (os.getenv("MODEL_KEY") and os.getenv("USE_MODEL", "0") == "1"
-                and time.monotonic() >= model_paused_until):
+        if (
+            os.getenv("MODEL_KEY")
+            and os.getenv("USE_MODEL", "0") == "1"
+            and time.monotonic() >= model_paused_until
+        ):
             try:
-                plan = await plan_question(src,[{"message":m} for m in history],message)
-                if plan.mode=="handoff":
+                plan = await plan_question(src, [{"message": m} for m in history], message)
+                if plan.mode == "handoff":
                     return handoff()
                 if not plan.anchor:
-                    answer = await asyncio.to_thread(answer_locally,src,messages,plan)
+                    answer = await asyncio.to_thread(answer_locally, src, messages, plan)
             except httpx.HTTPStatusError as error:
-                if error.response.status_code in (401,403,429):
-                    model_paused_until = time.monotonic()+60
+                if error.response.status_code in (401, 403, 429):
+                    model_paused_until = time.monotonic() + 60
             except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
                 pass
         if not answer:
-            answer = await asyncio.to_thread(answer_locally,src,messages)
+            answer = await asyncio.to_thread(answer_locally, src, messages)
         if not answer:
             return handoff()
         plain = re.sub(r"[*\x60#]+", "", answer).strip()
-        if not plain or len(plain)>1000:
+        if not plain or len(plain) > 1000:
             return handoff()
         # Only customer input survives the transaction. Recompute references
         # on the next turn instead of persisting result rows or answer text.

@@ -1,9 +1,11 @@
 """Compile validated requests using only discovered identifiers and bound values."""
+
 from collections import deque
+
 from psycopg import sql
 
 S = sql.SQL
-OPS = {"sum":"SUM", "count":"COUNT", "avg":"AVG", "min":"MIN", "max":"MAX"}
+OPS = {"sum": "SUM", "count": "COUNT", "avg": "AVG", "min": "MIN", "max": "MAX"}
 
 
 def expression(src, key):
@@ -31,10 +33,10 @@ def join_tree(src, root, needed, aggregate):
                 if there in visited or (aggregate and there == a):
                     continue
                 # Reject multiple possible relationships between the same tables.
-                if sum({a,b} == set(map(src.owner,e[0])) for e in src.links) != 1:
+                if sum({a, b} == set(map(src.owner, e[0])) for e in src.links) != 1:
                     continue
                 visited.add(there)
-                steps = path + [(there,edge)]
+                steps = path + [(there, edge)]
                 if there in needed:
                     route = steps
                     break
@@ -50,11 +52,12 @@ def join_tree(src, root, needed, aggregate):
 
 def query(db, src, p):
     fields = list(dict.fromkeys(p.fields))
-    keys = fields + [f.field for f in p.filters] + [
-        k for k in (p.metric, p.order, p.multiply_by) if k]
+    keys = (
+        fields + [f.field for f in p.filters] + [k for k in (p.metric, p.order, p.multiply_by) if k]
+    )
     needed = {src.owner(k) for k in keys}
     root = src.owner(p.metric) if p.metric else p.table or src.owner(keys[0])
-    source = join_tree(src, root, needed, p.op in ("sum","avg","count"))
+    source = join_tree(src, root, needed, p.op in ("sum", "avg", "count"))
     projections = [src.col(k) for k in fields]
     if p.op != "rows":
         metric = src.col(p.metric) if p.metric else S("*")
@@ -75,8 +78,8 @@ def query(db, src, p):
         kind = src.columns[f.field][2]
         if f.op == "contains":
             predicates.append(S("strpos(lower({}::text),lower(%s))>0").format(col))
-        elif f.op in ("=", "!=") and kind in ("text","character varying","character","citext"):
-            predicates.append(S("lower({}::text) {} lower(%s)").format(col,S(f.op)))
+        elif f.op in ("=", "!=") and kind in ("text", "character varying", "character", "citext"):
+            predicates.append(S("lower({}::text) {} lower(%s)").format(col, S(f.op)))
         else:
             predicates.append(S("{} {} %s").format(col, S(f.op)))
         params.append(f.value)
@@ -87,7 +90,7 @@ def query(db, src, p):
     if p.order:
         stmt += S(" ORDER BY {}").format(src.col(p.order))
         stmt += S(" DESC NULLS LAST") if p.descending else S(" ASC NULLS LAST")
-    rows = db.execute(stmt + S(" LIMIT %s"), params + [p.limit+1]).fetchall()
+    rows = db.execute(stmt + S(" LIMIT %s"), params + [p.limit + 1]).fetchall()
     if p.op != "rows":
         fields.append("$result")
     return [dict(zip(fields, row)) for row in rows if any(v is not None for v in row)]
@@ -96,14 +99,17 @@ def query(db, src, p):
 def label_values(db, src, keys):
     """Batch label reads across a network. Only the current request sees the results."""
     values = {}
-    for start in range(0,len(keys),24):
-        batch=keys[start:start+24]
-        expressions=[]
+    for start in range(0, len(keys), 24):
+        batch = keys[start : start + 24]
+        expressions = []
         for k in batch:
-            t=src.owner(k)
-            expressions.append(S("ARRAY(SELECT DISTINCT {0}::text FROM {1} AS {2} "
-                          "WHERE length({0}::text) BETWEEN 1 AND 90 LIMIT 501)").format(
-                src.col(k),src.table(t),sql.Identifier(t)))
-        result=db.execute(S("SELECT ")+S(", ").join(expressions)).fetchone()
-        values.update(zip(batch,result))
+            t = src.owner(k)
+            expressions.append(
+                S(
+                    "ARRAY(SELECT DISTINCT {0}::text FROM {1} AS {2} "
+                    "WHERE length({0}::text) BETWEEN 1 AND 90 LIMIT 501)"
+                ).format(src.col(k), src.table(t), sql.Identifier(t))
+            )
+        result = db.execute(S("SELECT ") + S(", ").join(expressions)).fetchone()
+        values.update(zip(batch, result))
     return values

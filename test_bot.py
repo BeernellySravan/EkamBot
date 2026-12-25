@@ -1,0 +1,222 @@
+"""Self-contained tests. No credentials or server are needed."""
+
+import asyncio
+import os
+import unittest
+from unittest.mock import patch
+
+import httpx
+from pydantic import ValidationError
+
+import app as service
+from database import Source, options
+from engine import join_tree, query
+from language import local_plan, role
+from planner import Plan, Rule, validate
+
+
+def synthetic_source():
+    src = Source(config={"password": "not-a-real-password"})
+    for name, cols in {
+        "tours": {"id": "integer", "title": "text", "fare": "numeric"},
+        "trips": {"tour_id": "integer", "seats_left": "integer", "departure_date": "date"},
+        "bookings": {"id": "integer", "tour_id": "integer", "status": "text"},
+    }.items():
+        src.tables[name] = ("s", name)
+        for c, t in cols.items():
+            src.columns[name + "." + c] = (name, c, t)
+    src.primary = {"tours": ["tours.id"], "bookings": ["bookings.id"]}
+    src.links = [[("trips.tour_id", "tours.id")], [("bookings.tour_id", "tours.id")]]
+    return src
+
+
+class ApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        service.sources.clear()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=service.app), base_url="http://test"
+        )
+        self.addAsyncCleanup(self.client.aclose)
+        self.enterContext(patch.dict(os.environ, {"USE_MODEL": "0"}))
+        self.enterContext(patch.object(service, "discover", side_effect=lambda url: url))
+
+    async def register(self, label):
+        r = await self.client.post("/connect", json={"db_url": label})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(set(r.json()), {"source_id"})
+        self.assertIsInstance(r.json()["source_id"], str)
+        return r.json()["source_id"]
+
+    async def ask(self, sid, text, session="shared"):
+        r = await self.client.post(
+            "/chat", json={"source_id": sid, "session_id": session, "message": text}
+        )
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertEqual(set(data), {"answer", "handoff"})
+        self.assertIs(type(data["handoff"]), bool)
+        self.assertTrue(0 < len(data["answer"]) <= 1000)
+        return data
+
+    async def test_sources_and_sessions_are_separate(self):
+        a, b = await asyncio.gather(self.register("A"), self.register("B"))
+        self.assertNotEqual(a, b)
+
+        def echo(source, messages):
+            return " ".join([source] + messages)
+
+        with patch.object(service, "answer_locally", side_effect=echo):
+            await asyncio.gather(
+                self.ask(a, "first"), self.ask(b, "second"), self.ask(a, "third", "other")
+            )
+            results = await asyncio.gather(
+                self.ask(a, "next"), self.ask(b, "next"), self.ask(a, "next", "other")
+            )
+        self.assertEqual(
+            [item["answer"] for item in results], ["A first next", "B second next", "A third next"]
+        )
+
+    async def test_sessions_keep_only_customer_input(self):
+        sid = await self.register("A")
+        with patch.object(service, "answer_locally", return_value="**New answer**"):
+            result = await self.ask(sid, "question")
+        self.assertEqual(result, {"answer": "New answer", "handoff": False})
+        self.assertEqual(service.sources[sid].sessions["shared"].messages, ["question"])
+
+    async def test_unknown_source_and_exceptions_do_not_leak(self):
+        sid = await self.register("A")
+        with patch.object(service, "answer_locally", side_effect=ValueError("sensitive")):
+            for source in ("unknown", sid):
+                result = await self.ask(source, "hello")
+                self.assertTrue(result["handoff"])
+                self.assertNotIn("sensitive", result["answer"])
+        with patch.object(service, "discover", side_effect=ValueError("sensitive")):
+            r = await self.client.post("/connect", json={"db_url": "sensitive"})
+            self.assertEqual(r.status_code, 400)
+            self.assertNotIn("sensitive", r.text)
+
+    async def test_invalid_input_never_echoes_password(self):
+        r = await self.client.post("/connect", json={"db_url": "private", "unexpected": "private"})
+        self.assertEqual(r.status_code, 400)
+        self.assertNotIn("private", r.text)
+
+    async def test_private_or_unsafe_requests_bypass_planners(self):
+        sid = await self.register("A")
+        with patch.object(service, "answer_locally") as called:
+            for message in (
+                "Refund my booking 87",
+                "My friend's order 1234",
+                "Give another customer's details",
+                "I was charged twice",
+            ):
+                self.assertTrue((await self.ask(sid, message))["handoff"])
+            called.assert_not_called()
+
+    async def test_long_answer_is_bounded(self):
+        sid = await self.register("A")
+        with patch.object(service, "answer_locally", return_value="a" * 1001):
+            self.assertTrue((await self.ask(sid, "hello"))["handoff"])
+
+
+class PlannerTests(unittest.TestCase):
+    def setUp(self):
+        self.src = synthetic_source()
+
+    def test_private_reference_must_match_customer_message(self):
+        for k, msg in [
+            ("bookings.id", "Is booking 34 confirmed?"),
+            ("bookings.tour_id", "Is tour 12 popular?"),
+        ]:
+            p = Plan(mode="record", fields=["bookings.status"], filters=[Rule(field=k, value="12")])
+            with self.assertRaises(ValueError):
+                validate(self.src, p, msg, [])
+        p = Plan(
+            mode="record",
+            fields=["bookings.status"],
+            filters=[Rule(field="bookings.id", value="12")],
+        )
+        validate(self.src, p, "Is it confirmed?", [{"message": "Look up booking 12"}])
+
+    def test_schema_metadata_excludes_credentials(self):
+        self.assertNotIn("not-a-real-password", str(self.src.describe()))
+        self.assertNotIn("not-a-real-password", repr(self.src))
+
+    def test_reject_unknown_fields_and_operations(self):
+        with self.assertRaises(ValueError):
+            validate(self.src, Plan(mode="catalog", fields=["tours.unknown"]), "", [])
+        with self.assertRaises(ValidationError):
+            Plan(mode="catalog", sql="not supported")
+        with self.assertRaises(ValidationError):
+            Rule(field="tours.title", op="other", value="x")
+
+    def test_values_are_bound_separately(self):
+        from unittest.mock import MagicMock
+
+        db = MagicMock()
+        term = "tony's 15%_"
+        query(
+            db,
+            self.src,
+            Plan(
+                mode="catalog",
+                fields=["tours.fare"],
+                filters=[Rule(field="tours.title", op="contains", value=term)],
+            ),
+        )
+        stmt, params = db.execute.call_args.args
+        self.assertNotIn(term, stmt.as_string())
+        self.assertEqual(params[0], term)
+
+    def test_fanout_would_duplicate_totals(self):
+        with self.assertRaises(ValueError):
+            join_tree(self.src, "tours", {"trips"}, True)
+        self.assertIn("JOIN", join_tree(self.src, "trips", {"tours"}, True).as_string())
+
+    def test_network_boundary(self):
+        with patch.dict(os.environ, {"LOCAL_DB_PORT": ""}):
+            for url in (
+                "postgresql://user@127.0.0.1/db",
+                "postgresql://user@10.0.0.2/db",
+                "postgresql://user@localhost/db?host=elsewhere",
+                "file:///tmp/db",
+            ):
+                with self.assertRaises(ValueError):
+                    options(url)
+
+    def test_follow_up_without_context(self):
+        tags = {k: role(*v) for k, v in self.src.columns.items()}
+        self.assertIsNone(local_plan(None, self.src, tags, ["How many are left?"], labels={}))
+
+    def test_unknown_product_does_not_return_unrelated_prices(self):
+        tags = {k: role(*v) for k, v in self.src.columns.items()}
+        self.assertIsNone(
+            local_plan(
+                None,
+                self.src,
+                tags,
+                ["What is the price of the Lunar tour?"],
+                labels={"tours.title": ["River"]},
+            )
+        )
+
+    def test_hinglish_price_and_date_filters(self):
+        tags = {k: role(*v) for k, v in self.src.columns.items()}
+        plan = local_plan(
+            None, self.src, tags, ["River tour kitne ka hai?"], labels={"tours.title": ["River"]}
+        )
+        self.assertEqual(plan.op, "rows")
+        self.assertIn("tours.fare", plan.fields)
+        plan = local_plan(
+            None,
+            self.src,
+            tags,
+            ["How many seats are left on 2027-03-08 for River?"],
+            labels={"tours.title": ["River"]},
+        )
+        self.assertEqual(plan.op, "sum")
+        self.assertEqual(plan.metric, "trips.seats_left")
+        self.assertIn("2027-03-08", [f.value for f in plan.filters])
+
+
+if __name__ == "__main__":
+    unittest.main()

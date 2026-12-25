@@ -1,12 +1,13 @@
 """Local-only importer for the organizer's reviewed practice pack."""
+
 import argparse
-from io import BytesIO
 import os
+from io import BytesIO
 from zipfile import ZipFile
 
+import psycopg
 from dotenv import load_dotenv
 from openpyxl import load_workbook
-import psycopg
 from psycopg import sql
 
 
