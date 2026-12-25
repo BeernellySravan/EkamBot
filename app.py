@@ -7,6 +7,7 @@ import secrets
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
@@ -20,7 +21,7 @@ from database import discover, reading
 from language import local_plan, needs_context, role
 from planner import plan_question, restricted, validate
 
-load_dotenv()
+load_dotenv(Path(__file__).with_name(".env"))
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 sources = {}
 model_paused_until = 0.0
