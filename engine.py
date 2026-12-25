@@ -93,11 +93,17 @@ def query(db, src, p):
     return [dict(zip(fields, row)) for row in rows if any(v is not None for v in row)]
 
 
-def choices(db, src, k):
-    # Bounded per-request text matching. Values are never placed in source/session state.
-    col = src.col(k)
-    t = src.owner(k)
-    statement = S("SELECT DISTINCT {0}::text FROM {1} AS {2} "
-                  "WHERE length({0}::text) BETWEEN 1 AND 90 LIMIT 501").format(
-        col, src.table(t), sql.Identifier(t))
-    return [v for v, in db.execute(statement)]
+def label_values(db, src, keys):
+    """Batch label reads across a network. Only the current request sees the results."""
+    values = {}
+    for start in range(0,len(keys),24):
+        batch=keys[start:start+24]
+        expressions=[]
+        for k in batch:
+            t=src.owner(k)
+            expressions.append(S("ARRAY(SELECT DISTINCT {0}::text FROM {1} AS {2} "
+                          "WHERE length({0}::text) BETWEEN 1 AND 90 LIMIT 501)").format(
+                src.col(k),src.table(t),sql.Identifier(t)))
+        result=db.execute(S("SELECT ")+S(", ").join(expressions)).fetchone()
+        values.update(zip(batch,result))
+    return values
