@@ -1,0 +1,240 @@
+"""Customer-facing, bounded answers rendered from the current read transaction."""
+import calendar
+import re
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+
+from psycopg import sql
+
+from engine import query
+from language import fields_for, norm, role, table_kind
+from planner import Rule
+
+
+def display(value):
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, time):
+        return value.strftime("%I:%M %p").lstrip("0")
+    if isinstance(value, datetime):
+        return value.strftime("%d %b %Y %H:%M")
+    if isinstance(value, date):
+        return value.strftime("%d %b %Y").lstrip("0")
+    if isinstance(value, Decimal):
+        v = format(value, "f")
+        return v.rstrip("0").rstrip(".") if "." in v else v
+    return " ".join(str(value).split())
+
+
+def lines(parts):
+    values = list(dict.fromkeys(v for v in parts if v))
+    answer = ""
+    for v in values:
+        if len(answer)+len(v)>964:
+            return answer + "\nPlease narrow your request." if answer else None
+        answer = (answer+"\n"+v).strip()
+    return answer or None
+
+
+def get(row, tags, kind):
+    return next((v for k,v in row.items() if tags.get(k)==kind and v is not None), None)
+
+
+def policy_rows(db, src, tags):
+    texts = {}
+    for body in fields_for(src,tags,"body"):
+        table = src.owner(body)
+        key = next((k for k in fields_for(src,tags,"topic")
+                    if src.owner(k)==table and src.columns[k][2] in ("text","character varying")),None)
+        if not key:
+            continue
+        stmt = sql.SQL("SELECT {},{} FROM {} AS {} LIMIT 100").format(
+            src.col(key),src.col(body),src.table(table),sql.Identifier(table))
+        for name, text in db.execute(stmt):
+            if name and text:
+                texts[norm(name)] = display(text)
+    return texts
+
+
+def policy_answer(db, src, tags, p, rows):
+    policies = policy_rows(db,src,tags)
+    topic = norm(p.policy)
+    relevant = [v for k,v in policies.items() if topic in k or k in topic]
+    if not relevant:
+        return None
+    rule = relevant[0]
+    row = rows[0] if rows else {}
+    price = get(row,tags,"price")
+    status = str(get(row,tags,"state") or "").lower()
+    delivered = next((v for k,v in row.items() if "deliver" in k.lower() and
+                      "promis" not in k.lower() and isinstance(v,date)), None)
+    today = datetime.now(timezone(timedelta(hours=5,minutes=30))).date()
+    if isinstance(delivered,datetime):
+        delivered = delivered.date()
+    if "cancel" in topic and status:
+        if re.search("until.*ship|before.*ship",rule,re.I) and status in (
+                "placed","pending","processing","confirmed","unshipped"):
+            return "Yes, it has not shipped yet. " + rule
+    if "return" in topic and delivered:
+        duration = re.search(r"within (\d+) days? of delivery",rule,re.I)
+        if duration:
+            end = delivered+timedelta(days=int(duration[1]))
+            if today>end:
+                return f"The standard return window ended on {display(end)}. {rule}"
+            return f"The standard return deadline is {display(end)}. {rule}"
+    if "warrant" in topic:
+        months = next((v for k,v in row.items() if "month" in k.lower() and tags.get(k)=="warranty"), None)
+        if delivered and isinstance(months,int):
+            y,m=divmod(delivered.month-1+months,12)
+            end=date(delivered.year+y,m+1,min(delivered.day,calendar.monthrange(delivered.year+y,m+1)[1]))
+            if delivered<=today<end:
+                rule = "Within the warranty period. " + rule
+        if not delivered:
+            # Include an applicable trial clause only when the category actually appears.
+            words = set(norm(str(get(row,tags,"name") or "")).split())
+            for text in policies.values():
+                for line in re.split(r"(?<=\.)\s+",text):
+                    if "trial" in line.lower() and words.intersection(norm(line).split()):
+                        rule = line
+    if price is not None and len(rows)==1:
+        clean = rule.replace(",","")
+        pair = re.search(r"(?:Rs\.?|INR|₹|\$)\s*(\d+)\s+or more",clean,re.I)
+        local = re.search(r"\bbelow that pay\s+(Rs\.?|INR|₹|\$)\s*(\d+)",clean,re.I)
+        if pair and local and price*p.quantity<int(pair[1]):
+            rule = f"The local delivery charge is {local[1]} {local[2]}. " + rule
+        threshold = re.search(r"\b(above|over|below|under|at least)\s*(?:Rs\.?|INR|₹|\$)?\s*(\d+)",clean,re.I)
+        if threshold:
+            word, n = threshold[1].lower(), int(threshold[2])
+            total = price*p.quantity
+            if word in ("above","over","at least") and (total>n or (word=="at least" and total==n)):
+                rule = "This meets the stated price threshold. "+rule
+            if word in ("below","under") and total<n:
+                fee = re.search(r"(?:pay|fee of|charged)\s*(Rs\.?|INR|₹|\$)\s*(\d+)",clean[threshold.end():],re.I)
+                if fee:
+                    rule = f"At this price the local charge is {fee[1]} {fee[2]}. " + rule
+    return rule
+
+
+def describe(src,tags,row,p):
+    if p.op!="rows":
+        labels = {"sum":"Total","avg":"Average","count":"Count","min":"Minimum",
+                  "max":"Maximum","distinct_count":"Distinct count"}
+        if row.get("$result") is None:
+            return None
+        group = ", ".join(display(v) for k,v in row.items() if k!="$result" and v is not None)
+        return (group+" — " if group else "") + labels[p.op]+" "+display(row["$result"])
+    price = get(row,tags,"price")
+    full = get(row,tags,"list")
+    parts=[]
+    for k,v in row.items():
+        if v is None:
+            continue
+        field = src.columns[k][1].replace("_"," ")
+        tag = tags[k]
+        if tag=="price" and isinstance(v,(int,Decimal,float)):
+            amount = display(v)
+            suffix = ""
+            if p.quantity>1:
+                amount = f"{p.quantity} × {amount} = {display(p.quantity*v)}"
+            if full and v==price and isinstance(full,(int,Decimal,float)) and full>0:
+                if full>v:
+                    suffix = f" ({display(full-v)} off {display(full)}, {round(100*(full-v)/full)}%)"
+                elif v==full:
+                    suffix = " (no discount)"
+            parts.append(f"{field.capitalize()} {amount}{suffix}")
+        elif tag=="list" and price is not None and full and full>=price:
+            continue
+        elif tag=="units" and p.mode=="stock":
+            parts.append("Out of stock (0)" if v==0 else f"{display(v)} available")
+        elif tag in ("name","location","color","size","city","material"):
+            parts.append(display(v))
+        elif tag=="kind" and str(v).lower() in str(get(row,tags,"name")).lower():
+            continue
+        else:
+            parts.append(f"{field.capitalize()} {display(v)}")
+    return " · ".join(dict.fromkeys(parts))
+
+
+def catalog_query(db,src,tags,p):
+    """Do not present retired or blocked variants as purchasable."""
+    tables = {src.owner(k) for k in p.fields+[f.field for f in p.filters]}
+    extra = []
+    for k in fields_for(src,tags,"enabled","state"):
+        if src.owner(k) not in tables:
+            continue
+        if tags[k]=="enabled" and src.columns[k][2]=="boolean":
+            extra.append(Rule(field=k,value="true"))
+        if tags[k]=="state":
+            extra.extend(Rule(field=k,op="!=",value=v) for v in ("discontinued","retired","inactive"))
+    active = p.model_copy(update={"filters":p.filters+extra})
+    return query(db,src,active)
+
+
+def respond(db,src,p,message):
+    tags = {k:role(*v) for k,v in src.columns.items()}
+    if p.mode=="handoff":
+        return None
+    if p.mode=="policy":
+        return policy_answer(db,src,tags,p,[])
+    if p.mode not in ("stock","catalog"):
+        rows=query(db,src,p)
+    else:
+        rows=catalog_query(db,src,tags,p)
+    if not rows:
+        if p.mode not in ("stock","catalog") or p.policy:
+            return None
+        names = [f for f in p.filters if tags[f.field]=="name"]
+        if names:
+            t=src.owner(names[0].field)
+            info = [k for k in fields_for(src,tags,"name","kind","material","state") if src.owner(k)==t]
+            found = query(db,src,p.model_copy(update=dict(fields=info,filters=names,order=None,limit=2)))
+            if len(found)==1:
+                row=found[0]
+                state=str(get(row,tags,"state")).lower()
+                if state in ("discontinued","retired","inactive"):
+                    answer=f"{get(row,tags,'name')} is {state}."
+                    similar=[Rule(field=k,value=str(v)) for k,v in row.items()
+                             if tags[k] in ("kind","material") and v]
+                    if similar:
+                        related=catalog_query(db,src,tags,p.model_copy(update=dict(
+                            fields=info,filters=similar,order=None,limit=5)))
+                        labels=[str(get(r,tags,"name")) for r in related[:5]]
+                        if labels:
+                            answer+=" Similar options include "+", ".join(labels)+"."
+                    return answer
+        shades = [f for f in p.filters if tags[f.field]=="color"]
+        if shades and len(p.filters)>len(shades):
+            other=p.model_copy(update={"filters":[f for f in p.filters if f not in shades]})
+            options=catalog_query(db,src,tags,other)
+            if options:
+                return lines([f"No match in {shades[0].value}. Available alternatives:"]+
+                             [describe(src,tags,r,p) for r in options[:p.limit]])
+        return None
+    if p.op=="rows" and p.mode=="stock" and all(get(r,tags,"units")==0 for r in rows):
+        # Show other nearby branches only when the original query identifies a site.
+        place = [f for f in p.filters if tags[f.field]=="location"]
+        city = next((k for k in rows[0] if tags[k]=="city" and rows[0][k]),None)
+        if place and city:
+            criteria = [f for f in p.filters if f not in place]+[Rule(field=city,value=str(rows[0][city]))]
+            nearby=catalog_query(db,src,tags,p.model_copy(update={"filters":criteria}))
+            rows += [r for r in nearby if (get(r,tags,"units") or 0)>0]
+    # For a location list, state common item details once, keeping each
+    # quantity next to its own location. Do not compress distinct variants.
+    if p.mode=="stock" and p.op=="rows" and len(rows)>1 and not p.policy:
+        common = {k:v for k,v in rows[0].items()
+                  if tags[k] not in ("location","city","units") and all(r[k]==v for r in rows)}
+        if common and all(get(r,tags,"location") and get(r,tags,"units") is not None for r in rows):
+            parts = [describe(src,tags,common,p)]
+            for r in sorted(rows[:p.limit],key=lambda r:get(r,tags,"units"),reverse=True):
+                details = {k:v for k,v in r.items() if k not in common}
+                parts.append(describe(src,tags,details,p))
+            return lines(parts)
+    parts = [describe(src,tags,r,p) for r in rows[:p.limit]]
+    if len(rows)>p.limit and p.limit>1:
+        parts.append(f"Showing the first {p.limit} matches.")
+    if p.policy:
+        rule=policy_answer(db,src,tags,p,rows)
+        if not rule and not any(get(r,tags,"warranty") is not None for r in rows):
+            return None
+        parts.append(rule)
+    return lines(parts)
