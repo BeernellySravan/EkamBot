@@ -180,6 +180,7 @@ def discover(url):
             edge for edge in edges.values() if all(k in src.columns for pair in edge for k in pair)
         ]
         # Infer only same-named references to a declared, single-column PK.
+        candidates = {}
         for t, pk in src.primary.items():
             if len(pk) != 1:
                 continue
@@ -196,8 +197,12 @@ def discover(url):
                     t != other
                     and label.lower() == name.lower()
                     and typ == kind
-                    and k not in src.primary.get(other, [])
+                    and src.primary.get(other) != [k]
+                    and src.tables[t][0] == src.tables[other][0]
                     and not any(k == a for edge in src.links for a, _ in edge)
                 ):
-                    src.links.append([(k, pk[0])])
+                    candidates.setdefault(k, []).append(pk[0])
+        for child, parents in candidates.items():
+            if len(parents) == 1:
+                src.links.append([(child, parents[0])])
     return src

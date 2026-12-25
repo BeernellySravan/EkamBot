@@ -1,5 +1,6 @@
 """Compile validated requests using only discovered identifiers and bound values."""
 
+import re
 from collections import deque
 
 from psycopg import sql
@@ -8,12 +9,11 @@ S = sql.SQL
 OPS = {"sum": "SUM", "count": "COUNT", "avg": "AVG", "min": "MIN", "max": "MAX"}
 
 
-def expression(src, key):
-    t, c, _ = src.columns[key]
-    return sql.Identifier(t, c)
-
-
 def join_tree(src, root, needed, aggregate):
+    from language import table_kind
+
+    public_only = all(table_kind(t) == "public" for t in needed | {root})
+
     def table(t):
         return S("{} AS {}").format(src.table(t), sql.Identifier(t))
 
@@ -30,6 +30,8 @@ def join_tree(src, root, needed, aggregate):
                 if here not in (a, b):
                     continue
                 there = b if here == a else a
+                if public_only and table_kind(there) != "public":
+                    continue
                 if there in visited or (aggregate and there == a):
                     continue
                 # Reject multiple possible relationships between the same tables.
@@ -76,7 +78,13 @@ def query(db, src, p):
     for f in p.filters:
         col = src.col(f.field)
         kind = src.columns[f.field][2]
-        if f.op == "contains":
+        if (
+            kind.startswith("timestamp")
+            and f.op == "="
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.value)
+        ):
+            predicates.append(S("{}::date = %s::date").format(col))
+        elif f.op == "contains":
             predicates.append(S("strpos(lower({}::text),lower(%s))>0").format(col))
         elif f.op in ("=", "!=") and kind in ("text", "character varying", "character", "citext"):
             predicates.append(S("lower({}::text) {} lower(%s)").format(col, S(f.op)))
@@ -90,13 +98,17 @@ def query(db, src, p):
     if p.order:
         stmt += S(" ORDER BY {}").format(src.col(p.order))
         stmt += S(" DESC NULLS LAST") if p.descending else S(" ASC NULLS LAST")
+        # Repeat the same choice when a follow-up refers to a tied minimum.
+        for k in fields:
+            if k != p.order:
+                stmt += S(", {}::text ASC NULLS LAST").format(src.col(k))
     rows = db.execute(stmt + S(" LIMIT %s"), params + [p.limit + 1]).fetchall()
     if p.op != "rows":
         fields.append("$result")
     return [dict(zip(fields, row)) for row in rows if any(v is not None for v in row)]
 
 
-def label_values(db, src, keys):
+def label_values(db, src, keys, message=""):
     """Batch label reads across a network. Only the current request sees the results."""
     values = {}
     for start in range(0, len(keys), 24):
@@ -111,5 +123,50 @@ def label_values(db, src, keys):
                 ).format(src.col(k), src.table(t), sql.Identifier(t))
             )
         result = db.execute(S("SELECT ") + S(", ").join(expressions)).fetchone()
-        values.update(zip(batch, result))
+        for k, rows in zip(batch, result):
+            if len(rows) < 501:
+                values[k] = rows
+                continue
+            # For high-cardinality labels, use bounded matching in PostgreSQL
+            # instead of trusting an arbitrary first page to cover the item.
+            terms = list(dict.fromkeys(re.findall(r"[^\W_]{2,}", message.casefold())))
+            terms = [
+                w
+                for w in terms
+                if w
+                not in {
+                    "the",
+                    "and",
+                    "any",
+                    "have",
+                    "what",
+                    "how",
+                    "for",
+                    "price",
+                    "are",
+                    "is",
+                    "at",
+                    "of",
+                    "it",
+                    "in",
+                    "an",
+                    "show",
+                    "me",
+                    "your",
+                }
+            ][:24]
+            t = src.owner(k)
+            stmt = S(
+                "SELECT DISTINCT {0}::text FROM {1} AS {2} WHERE "
+                "length({0}::text) BETWEEN 1 AND 90 AND lower({0}::text) LIKE ANY(%s::text[]) "
+                "ORDER BY 1 LIMIT 501"
+            ).format(src.col(k), src.table(t), sql.Identifier(t))
+            matched = [v for (v,) in db.execute(stmt, (["%" + w + "%" for w in terms],))]
+            if len(matched) == 501:
+                exact = S(
+                    "SELECT DISTINCT {0}::text FROM {1} AS {2} WHERE "
+                    "lower({0}::text)=ANY(%s::text[]) LIMIT 25"
+                ).format(src.col(k), src.table(t), sql.Identifier(t))
+                matched = [v for (v,) in db.execute(exact, (terms,))]
+            values[k] = matched
     return values

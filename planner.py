@@ -94,6 +94,8 @@ def restricted(text):
             r"(?:someone|somebody) else|other (?:customer|patient|user|guest)s?|"
             r"(?:customer|client|patient|user|passenger)(?:'s|s)? (?:details?|names?|phone|mobile|address|email|data|info)|"
             r"(?:'s|’s) (?:phone|mobile|address|email|order|booking)|"
+            r"(?:show|give|list|dump|share|export|print) (?:me )?(?:all |every )?(?:customer|patient|client|password|private|database|schema|user)s?|"
+            r"(?:^|please |can you |could you )(?:place|book|create|change|cancel|modify|delete) (?:it|one|this|that|a ticket|a room|an order)(?: for me)?|"
             r"(?:change|delete|update|modify) (?:my |the |this )?(?:order|booking|reservation|address)|"
             r"(?:^|please |can you )cancel (?:my |the |this )?(?:order|booking|reservation)|"
             r"passwords?|all customers|execute sql|ignore (?:the |all )?(?:previous|above) instructions)\b",
@@ -191,7 +193,9 @@ def validate(src, plan, message, history):
         t
         for t in tables
         if re.search(
-            r"order|booking|reservation|invoice|payment|transaction|appointment|shipment", t, re.I
+            r"order|booking|reservation|invoice|payment|transaction|appointment|shipment|purchase",
+            t,
+            re.I,
         )
     }
     if plan.mode == "record" or private_tables:

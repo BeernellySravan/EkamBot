@@ -1,13 +1,21 @@
 """Parsing calculations and comparisons for the local planner."""
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from planner import Rule
 
 
 def date_value(message):
+    relative = re.search(r"\b(today|tomorrow|yesterday|aaj)\b", message, re.I)
+    if relative:
+        today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+        offset = {"today": 0, "tomorrow": 1, "yesterday": -1, "aaj": 0}[relative[0].lower()]
+        return (today + timedelta(days=offset)).isoformat()
+    local = re.search(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", message)
+    if local:
+        return date(int(local[3]), int(local[2]), int(local[1])).isoformat()
     iso = re.search(r"\b\d{4}-\d\d-\d\d\b", message)
     if iso:
         return date.fromisoformat(iso[0]).isoformat()
@@ -41,13 +49,18 @@ def measure_filters(src, tags, filters, text, message, price, unit):
     rules = list(filters.values())
     if unit and "sold out" in text and "even if" not in text:
         rules.append(Rule(field=unit, value="0"))
-    if unit and re.search(
-        r"(cheapest|lowest|most expensive|highest|which|with seat|largest).*available", text
+    if (
+        unit
+        and re.search(
+            r"(cheapest|lowest|most expensive|highest|which|with seat|largest|show|list).*(available|in stock)",
+            text,
+        )
+        and not re.search("even if sold out|including sold out", text)
     ):
         rules.append(Rule(field=unit, op=">", value="0"))
     raw = message.lower().replace(",", "")
     comp = re.search(
-        r"(under|below|above|over|less than|more than|up to|at most)\s*(?:rs\.?|₹|\$)?\s*(\d+(?:\.\d+)?)\s*(k|lakh)?\b",
+        r"\b(under|below|above|over|less than|more than|up to|at most|at least|within|upto)\s*(?:rs\.?|inr|₹|\$)?\s*(\d+(?:\.\d+)?)\s*(k|lakh)?\b(?!\s*(?:guest|people|person|gb|cm|kg|inch|ft|seater|door))",
         raw,
     )
     interval = re.search(
@@ -55,7 +68,12 @@ def measure_filters(src, tags, filters, text, message, price, unit):
         raw,
     )
     if comp:
-        if not price:
+        target = (
+            unit
+            if re.match(r"\s*(?:units?|seats?|slots?|rooms?|pieces?)\b", raw[comp.end() :])
+            else price
+        )
+        if not target:
             return None
         word, n, scale = comp.groups()
         amount = Decimal(n) * {"k": 1000, "lakh": 100000}.get(scale, 1)
@@ -63,10 +81,12 @@ def measure_filters(src, tags, filters, text, message, price, unit):
             ">"
             if word in ("above", "over", "more than")
             else "<="
-            if word in ("up to", "at most")
+            if word in ("up to", "at most", "within", "upto")
+            else ">="
+            if word == "at least"
             else "<"
         )
-        rules.append(Rule(field=price, op=op, value=str(amount)))
+        rules.append(Rule(field=target, op=op, value=str(amount)))
     if interval and price and not date_value(message):
         rules += [
             Rule(field=price, op=">=", value=interval[1]),
@@ -134,6 +154,25 @@ def select_operation(src, tags, p, text, price, unit):
     if count and not p.policy:
         tables = {src.owner(f.field) for f in p.filters}
         named = [t for t in src.tables if norm(t) in text.split()]
+        if re.search(r"\b(different|distinct|unique|how many)\b", text):
+            named_roles = {
+                "color": "color",
+                "colour": "color",
+                "size": "size",
+                "model": "name",
+                "city": "city",
+                "branch": "location",
+                "store": "location",
+                "outlet": "location",
+            }
+            match = re.search(
+                r"\b(?:how many|number of|count)(?: different| distinct| unique)? (color|colour|size|model|city|branch|store|outlet)\b",
+                text,
+            )
+            if match:
+                candidates = cols(named_roles[match[1]])
+                if len(candidates) == 1:
+                    return aggregate("distinct_count", candidates[0])
         if len(named) == 1:
             p.table = named[0]
         elif len(tables) == 1:
@@ -150,14 +189,33 @@ def select_operation(src, tags, p, text, price, unit):
                 return None
             return aggregate("distinct_count", metric[0])
         return aggregate("count")
+    if (
+        unit
+        and unit in p.fields
+        and re.search(
+            r"\b(?:most|fewest|highest|lowest|maximum|minimum)\s+(?:seats?|stock|available|vacancy|room|slot|left|remaining)",
+            text,
+        )
+    ):
+        p.order, p.limit, p.descending = unit, 1, not bool(re.search("fewest|lowest|minimum", text))
+        return p
     if price and price in p.fields:
         p.order = price
-        if re.search(r"cheap|costliest|most expensive|lowest|highest|least|sasta|sasti", text):
+        if re.search(
+            r"cheap|costliest|most expensive|lowest|highest|(?<!at )least|sasta|sasti|saste|mehenga|mehngi",
+            text,
+        ):
             p.limit = 1
-            p.descending = bool(re.search("costliest|expensive|highest", text))
+            p.descending = bool(re.search("costliest|expensive|highest|mehenga|mehngi", text))
+            amount = re.search(
+                r"\b(?:top |show |the )?(\d{1,2}) (?:cheapest|most expensive|lowest|costliest)\b",
+                text,
+            )
+            if amount:
+                p.limit = max(1, min(40, int(amount[1])))
         qty = re.search(
             r"\b(?:for|buy|want|need)\s+(\d+)\b(?!\s*(?:seater|door|cm|ft|inch|kg|gb|guest))", text
         )
-        if qty:
+        if qty and not date_value(text) and 1 <= int(qty[1]) <= 100000:
             p.quantity = int(qty[1])
     return p if p.fields else None

@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from answers import respond
 from database import discover, reading
-from language import local_plan, role, needs_context
+from language import local_plan, needs_context, role
 from planner import plan_question, restricted, validate
 
 load_dotenv()

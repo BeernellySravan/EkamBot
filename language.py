@@ -17,7 +17,10 @@ def tokens(s):
         else w[:-2]
         if w.endswith(("sses", "ches", "xes"))
         else w[:-1]
-        if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us"))
+        if len(w) > 3
+        and w.endswith("s")
+        and not w.endswith(("ss", "us"))
+        and w not in {"does", "this", "his", "has", "across", "plus", "was", "yes", "always"}
         else w
         for w in words
     ]
@@ -75,38 +78,53 @@ def role(t, c, typ):
         )
     if re.search(r"(_id|^id|_ref)$", c):
         return "ref"
-    if re.search("sku|code|number|_no$", c):
+    if re.search("sku|code|number|_no$|^pnr$|^reference$", c):
         return "code"
-    if re.search("is_sell|purchas|can_order|for_sale|is_active", c):
+    if typ == "boolean" and re.search("is_sell|purchas|can_order|for_sale|is_active|^active$", c):
         return "enabled"
     if re.search(r"status|^state$", c) and not re.search("store|branch|location", t):
         return "state"
     if typ == "date" or typ.startswith("timestamp"):
         return "date"
+    if typ.startswith("time") or re.search(
+        "opens?_at|clos(es|ing)?_at|day_off|weekly_off|hours|timing", c
+    ):
+        return "hours"
+    if typ == "boolean":
+        return "flag"
+    if re.search(r"origin|destination|departure_from|^from_|^to_|carrier|operator|^route", c):
+        return "route"
+    if re.search("warrant|guarantee", c):
+        return "warranty"
+    if re.search("msrp|mrp|rrp|original_price|list_price|regular_price", c):
+        return "list"
     if typ != "boolean" and re.search(
-        "qty|quantity|stock|on_hand|left|remaining|vacanc|capacity_available|unsold|available|free_|_free|open_slots|units",
+        "qty|quantity|stock|on_hand|left|remaining|vacanc|capacity_available|unsold|available|free_|_free|open_slots|units|^inventory$|in_hand|balance_qty|^seats_open$",
         c,
     ):
         return "units"
     if re.search(
-        "price|fare|cost|rate|fee|amount|charge|total|retail|_inr$|_usd$|_eur$|rent|tariff", c
+        "price|fare|cost|rate|fee|amount|charge|total|retail|_inr$|_usd$|_eur$|rent|tariff|tuition|^inr$|_rupees$",
+        c,
     ):
         if re.search("list_|original|regular_price", c):
             return "list"
         return "price"
-    if re.search("mrp|msrp|rrp", c):
-        return "list"
-    if re.search("warrant|guarantee", c):
-        return "warranty"
     if re.search("city|town|district|neighbourhood|locality", c):
         return "city"
     if re.search("phone|address|contact|email", c):
         return "contact"
     if not typ.startswith(("int", "bigint", "smallint")) and (
-        re.search("branch|outlet|location|store|office|venue|centre|center|hotel|property", c)
+        re.search(
+            "branch|outlet|location|store|office|venue|centre|center|hotel|property|depot|studio|campus",
+            c,
+        )
         or (
-            "name" in c
-            and re.search("store|branch|office|location|outlet|hotel|propert|venue|centre", t)
+            re.search("name|label|title", c)
+            and re.search(
+                "store|branch|office|location|outlet|hotel|propert|venue|centre|depot|studio|campus|warehouse|clinic|center",
+                t,
+            )
         )
     ):
         return "location"
@@ -120,12 +138,11 @@ def role(t, c, typ):
         return "kind"
     if re.search("material|fabric|composition", c):
         return "material"
-    if re.search("name|label|title|model|physician|brand", c):
+    if re.search(
+        r"name|label|title|model|physician|brand|instructor|^doctor$|^item$|^service$|^product$|^dish$|^course$|^artist$",
+        c,
+    ):
         return "name"
-    if typ == "boolean":
-        return "flag"
-    if re.search(r"origin|destination|departure_from|^from_|^to_|carrier|operator|^route", c):
-        return "route"
     return "attribute"
 
 
@@ -142,7 +159,19 @@ def find_label(text, labels, tag):
     forms = set(map(norm, labels)) - {""}
     hits = [v for v in forms if phrase(text, v)]
     if hits:
-        return max(hits, key=len)
+        best = max(hits, key=lambda v: (len(v), v))
+        # A noun in the category can also occur as a size. A measurement is
+        # a stronger size constraint when only one dimension is specified.
+        dimensions = [v for v in hits if re.search(r"\d", v)]
+        if (
+            tag == "size"
+            and len(dimensions) == 1
+            and not re.search(r"\b(or|and|vs|versus)\b", text)
+        ):
+            return dimensions[0]
+        if any(not phrase(best, v) for v in hits):
+            raise ValueError("Multiple choices for one field")
+        return best
     parts = set(text.split()) - {
         "what",
         "where",
@@ -162,7 +191,9 @@ def find_label(text, labels, tag):
         "want",
     }
     if tag in ("name", "size", "location", "color", "kind", "material", "attribute", "city"):
-        overlap = {w for v in forms for w in v.split() if len(w) >= 3 and w in parts}
+        overlap = {
+            w for v in forms for w in v.split() if len(w) >= 3 and w in parts and not w.isdigit()
+        }
         if tag == "name":
             overlap = {w for w in overlap if sum(w in v.split() for v in forms) == 1}
         if len(overlap) == 1:
@@ -200,7 +231,7 @@ def label_columns(src, tags):
             continue
         if kind not in ("character varying", "character", "text", "citext"):
             continue
-        if re.search(r"order|booking|invoice|reservation|payment|transaction", table, re.I):
+        if table_kind(table) != "public":
             continue
         if re.search(r"note|comment|description|details|content|message|review", col, re.I):
             continue
@@ -266,7 +297,11 @@ def table_kind(t):
         "order|purchase|booking|invoice", t, re.I
     ):
         return "line"
-    if re.search("order|booking|reservation|shipment|invoice|transaction|appointment", t, re.I):
+    if re.search(
+        "order|booking|reservation|shipment|invoice|transaction|appointment|payment|purchase",
+        t,
+        re.I,
+    ):
         return "record"
     return "public"
 
@@ -275,29 +310,129 @@ def fields_for(src, tags, *roles, scope="public"):
     return [k for k, tag in tags.items() if tag in roles and table_kind(src.owner(k)) == scope]
 
 
-def record_query(src, tags, ref, topic, text):
+def public_scope(src, filters, text):
+    """Avoid unrelated lookup tables and never traverse sales records for a catalogue join."""
+    public = {t for t in src.tables if table_kind(t) == "public"}
+    roots = {src.owner(k) for k in filters}
+    if not roots:
+        roots = {t for t in public if phrase(text, norm(t))}
+    if not roots:
+        return public
+    reached = {sorted(roots)[0]}
+    while True:
+        old = len(reached)
+        for edge in src.links:
+            pair = set(map(src.owner, edge[0]))
+            if pair <= public and reached & pair:
+                reached.update(pair)
+        if old == len(reached):
+            break
+    if not roots <= reached:
+        raise ValueError("Labels describe unrelated subjects")
+    return reached
+
+
+def requested_feature(src, tags, text):
+    """Only answer a feature question from a column which actually describes it."""
+    for phrase_re, field_re in (
+        (r"insurance", r"insurance"),
+        (r"parking", r"parking"),
+        (r"breakfast included|include breakfast", r"breakfast"),
+        (r"pet|dog", r"pet|dog"),
+        (r"stylus", r"stylus"),
+        (r"bathtub", r"bathtub"),
+        (r"meal voucher", r"voucher"),
+        (r"luggage|baggage", r"luggage|baggage"),
+        (r"calorie", r"calorie|kcal"),
+        (r"battery life|battery last", r"battery"),
+        (r"check out time|checkout time", r"check_?out"),
+        (r"check in time|checkin time", r"check_?in"),
+        (r"wi fi|wifi", r"wi_?fi"),
+        (r"weight|weigh", r"weight|_kg$"),
+        (r"duration|how long does .*last", r"duration|minute|length"),
+        (r"rating|rated|star rating", r"rating|stars?"),
+        (r"waterproof", r"waterproof"),
+        (r"wheelchair|accessible", r"wheelchair|accessible"),
+        (r"allergy|allergen", r"allerg"),
+        (r"vegan", r"vegan|diet"),
+        (r"gluten free", r"gluten"),
+    ):
+        if re.search(r"\b(?:" + phrase_re + r")\b", text):
+            found = [
+                k
+                for k in tags
+                if table_kind(src.owner(k)) == "public"
+                and re.search(field_re, src.columns[k][1], re.I)
+            ]
+            if len(found) != 1:
+                raise ValueError("Unknown or ambiguous feature")
+            return found[0]
+    return None
+
+
+def record_query(src, tags, ref, topic, text, subject):
     ids = fields_for(src, tags, "ref", "code", scope="record")
     ids = [
         k
         for k in ids
-        if k in src.primary.get(src.owner(k), [])
-        or re.search("order|booking|reservation|invoice|ticket|tracking", src.columns[k][1], re.I)
+        if src.primary.get(src.owner(k)) == [k]
+        or re.fullmatch(
+            r"(?:order|booking|reservation|invoice|ticket|tracking|appointment|shipment)_?(?:id|no|code|ref|number)",
+            src.columns[k][1],
+            re.I,
+        )
     ]
-    if not ids:
+    if subject:
+        matches = [k for k in ids if subject in src.owner(k).lower()]
+        if matches:
+            ids = matches
+    if re.search("[a-z]", ref, re.I):
+        ids = [
+            k
+            for k in ids
+            if src.columns[k][2] in ("text", "character varying", "character", "citext")
+        ]
+    else:
+        numeric = [k for k in ids if src.columns[k][2] in ("integer", "bigint", "smallint")]
+        if numeric:
+            ids = numeric
+    if len(ids) != 1:
         return None
     key = ids[0]
     where = [Rule(field=key, value=ref)]
-    fields = [key] + fields_for(src, tags, "state", "date", scope="record")
+    targets = {src.owner(key)}
+    # Follow only the referenced record, its line items and their public parents.
+    for edge in src.links:
+        child, parent = map(src.owner, edge[0])
+        if parent in targets and table_kind(child) == "line":
+            targets.add(child)
+    for _ in range(len(src.tables)):
+        before = len(targets)
+        for edge in src.links:
+            child, parent = map(src.owner, edge[0])
+            if child in targets and table_kind(parent) == "public":
+                targets.add(parent)
+        if len(targets) == before:
+            break
+
+    def related(*roles, scope="public"):
+        return [k for k in fields_for(src, tags, *roles, scope=scope) if src.owner(k) in targets]
+
+    fields = [key] + related("state", "date", scope="record")
     if topic in ("return", "warranty") or re.search(
         "what did|which item|what.*(?:contain|buy|purchase)|order item", text
     ):
-        fields += fields_for(src, tags, "name", "size", "color")
-        fields += fields_for(src, tags, "units", "price", scope="line")
+        items = related("name", "size", "color") + related("name", "units", "price", scope="line")
+        if not items:
+            return None
+        fields += items
         if topic == "warranty":
-            fields += fields_for(src, tags, "warranty")
+            fields += related("warranty")
     elif not topic:
-        fields += fields_for(src, tags, "location")
-        fields += fields_for(src, tags, "price", scope="record")
+        fields += related("location")
+        fields += related("price", scope="record")
+        if len(fields) == 1:
+            return None
     return Plan(mode="record", fields=fields[:14], filters=where, policy=topic)
 
 
@@ -327,19 +462,26 @@ def local_plan(db, src, tags, messages, labels=None):
         if previous_ref:
             refs = [previous_ref]
     if refs:
-        return record_query(src, tags, refs[-1], topic, text)
+        subjects = re.findall(
+            r"\b(order|booking|reservation|invoice|ticket|appointment|shipment)\b",
+            norm(" ".join(messages)),
+        )
+        return record_query(src, tags, refs[-1], topic, text, subjects[-1] if subjects else "")
+    if re.search(
+        r"\b(?:my|track|where is|status of|list all|show all) (?:my )?(?:order|reservation|invoice|booking|shipment)\b",
+        text,
+    ):
+        return None
     if reject(text):
         return None
 
+    scope = set(src.tables)
+
     def cols(*kinds):
-        return fields_for(src, tags, *kinds)
+        return [k for k in fields_for(src, tags, *kinds) if src.owner(k) in scope]
 
     guards = (
-        (
-            r"\b(insurance|parking|breakfast included|pet|dog|stylus|bathtub|meal voucher|luggage|calorie|battery life|battery last|check out time)\b",
-            r"insurance|parking|breakfast|pet|dog|stylus|bathtub|voucher|luggage|calorie|battery|checkout",
-        ),
-        (r"\b(time of day|what time|start time)\b", r"time|open|clos|hour"),
+        (r"\b(time of day|what time|start time)\b", r"time|open|clos|hour|start"),
         (r"\b(deliver|delivery|shipping)\b", r"delivery|shipping"),
     )
     if not topic and any(
@@ -348,8 +490,24 @@ def local_plan(db, src, tags, messages, labels=None):
     ):
         return None
     if labels is None:
-        labels = label_values(db, src, list(label_columns(src, tags)))
+        labels = label_values(db, src, list(label_columns(src, tags)), " ".join(messages))
     filters = lookups(src, tags, text, labels)
+    feature = requested_feature(src, tags, text)
+    if re.search(r"\b(?:at|in|near) (?:the )?([a-z]{3,})(?: (?:store|outlet|branch|city))?$", text):
+        place = text.split()[-1]
+        if (
+            not any(tags[k] in ("city", "location", "route") for k in filters)
+            and not any(phrase(norm(f.value), place) for f in filters.values())
+            and not re.search(
+                r"\b(stock|hand|total|all|each|both|every|advance|general|it|there|particular|english|hindi|detail|cash|one|person|online|other|same|today|tomorrow|capacity|bulk|available)$",
+                text,
+            )
+            and not any(
+                f.value and any(similar(w, place) for w in norm(f.value).split())
+                for f in filters.values()
+            )
+        ):
+            return None
     # Don't silently return an unrelated variant when a specific finish or
     # dimension is absent from the entire catalogue.
     shade = re.search(
@@ -376,15 +534,27 @@ def local_plan(db, src, tags, messages, labels=None):
         return None
     for k in cols("flag"):
         name = norm(src.columns[k][1])
-        if phrase(text, re.sub("^(is|has|can) ", "", name)):
-            filters[k] = Rule(field=k, value="true")
-    prices, units = cols("price"), cols("units")
-    if not prices:
-        prices = cols("list")
+        if phrase(text, re.sub("^(is|has|can) ", "", name)) or k == feature:
+            if not filters or re.search(r"\b(which|show|list|with|without|only)\b", text):
+                filters[k] = Rule(field=k, value="false" if "without" in text else "true")
+            else:
+                feature = k
+    scope = public_scope(src, filters, text)
     date_filter = date_value(message)
     if date_filter:
-        if len(cols("date")) == 1:
-            key = cols("date")[0]
+        dates = cols("date")
+        if len(dates) > 1:
+            dates = [
+                k
+                for k in dates
+                if re.search(
+                    "departure|visit|travel|schedule|session|show|service|event|flight|start|stay",
+                    k,
+                    re.I,
+                )
+            ]
+        if len(dates) == 1:
+            key = dates[0]
             filters[key] = Rule(field=key, value=date_filter)
         else:
             return None
@@ -454,6 +624,28 @@ def local_plan(db, src, tags, messages, labels=None):
                 stock = stock or previous.mode == "stock"
             old.update(filters)
             filters = old
+    scope = public_scope(src, filters, text)
+    prices, units = cols("price") or cols("list"), cols("units")
+    if len(prices) > 1:
+        sale = [
+            k for k in prices if re.search("sale|selling|retail|current|final|discounted", k, re.I)
+        ]
+        if len(sale) == 1:
+            prices = sale
+    if feature:
+        if src.owner(feature) not in scope or (not filters and not follow):
+            return None
+        names = cols("name", "kind", "location", "city")
+        if re.search(r"\b(highest|lowest|best|top|most|least)\b", text):
+            return Plan(
+                mode="lookup",
+                fields=names + [feature],
+                filters=list(filters.values()),
+                order=feature,
+                limit=1,
+                descending=not re.search("lowest|least", text),
+            )
+        return Plan(mode="lookup", fields=names + [feature], filters=list(filters.values()))
     if (
         follow
         and len(messages) == 1
@@ -512,7 +704,24 @@ def local_plan(db, src, tags, messages, labels=None):
     ):
         stock = True
     if stock and not unit:
+        availability = [
+            k for k in cols("flag") if re.search("stock|available|vacant|in_service", k, re.I)
+        ]
+        if len(availability) == 1 and not re.search(
+            r"\b(how many|kitne|total|count|number)\b", text
+        ):
+            return Plan(
+                mode="lookup",
+                fields=cols("name", "kind", "size", "color", "location", "city") + availability,
+                filters=rules,
+            )
         return None
+    if re.search(r"\b(how many|number of|count|kitne)\b", text) and re.search(
+        r"\b(variant|option|style|model|type|kind|colour|color|distinct|different)\b", text
+    ):
+        stock = False
+        if unit and re.search(r"\b(available|in stock)\b", text):
+            rules.append(Rule(field=unit, op=">", value="0"))
     if (
         not stock
         and not commercial
@@ -554,8 +763,34 @@ def local_plan(db, src, tags, messages, labels=None):
             fields += cols("location", "city")
         if stock:
             fields += units
-    if re.search(r"\b(date|when|scheduled|which day)\b", text) and not date_filter:
-        fields += cols("date")
+    if re.search(r"\b(date|when|scheduled|which day|what time|start time|timing)\b", text):
+        if not date_filter and not cols("hours"):
+            fields += cols("date")
+        fields += cols("hours")
+        if (
+            not cols("hours")
+            and re.search(r"\b(what time|start time|timing)\b", text)
+            and not any(src.columns[k][2].startswith("timestamp") for k in cols("date"))
+        ):
+            return None
+    if date_filter:
+        fields += [k for k in cols("date") if src.columns[k][2].startswith("timestamp")]
+    if re.search("discount|how much off", text) and not (cols("price") and cols("list")):
+        return None
+    if re.search(r"\b(phone|contact|address|email|mobile)\b", text):
+        wanted = (
+            r"phone|contact|mobile"
+            if re.search(r"\b(phone|mobile)\b", text)
+            else r"address"
+            if "address" in text
+            else r"email"
+            if "email" in text
+            else "."
+        )
+        if not any(re.search(wanted, k, re.I) for k in cols("contact")) or not (
+            kinds & {"city", "location"}
+        ):
+            return None
     if not fields and not rules:
         return None
     p = Plan(mode=mode, filters=rules, fields=list(dict.fromkeys(fields))[:14], policy=topic)

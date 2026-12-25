@@ -67,8 +67,10 @@ def policy_rows(db, src, tags):
 def policy_answer(db, src, tags, p, rows):
     policies = policy_rows(db, src, tags)
     topic = norm(p.policy)
-    relevant = [v for k, v in policies.items() if topic in k or k in topic]
+    relevant = [v for k, v in policies.items() if topic in k.split() or k == topic]
     if not relevant:
+        relevant = [v for k, v in policies.items() if k.startswith(topic) and len(topic) > 3]
+    if len(relevant) != 1:
         return None
     rule = relevant[0]
     row = rows[0] if rows else {}
@@ -105,7 +107,7 @@ def policy_answer(db, src, tags, p, rows):
         months = next(
             (v for k, v in row.items() if "month" in k.lower() and tags.get(k) == "warranty"), None
         )
-        if delivered and isinstance(months, int):
+        if delivered and isinstance(months, int) and len(rows) == 1:
             y, m = divmod(delivered.month - 1 + months, 12)
             end = date(
                 delivered.year + y,
@@ -114,6 +116,8 @@ def policy_answer(db, src, tags, p, rows):
             )
             if delivered <= today < end:
                 rule = "Within the warranty period. " + rule
+            elif today >= end:
+                rule = f"The warranty period ended on {display(end)}. " + rule
         if not delivered:
             # Include an applicable trial clause only when the category actually appears.
             words = set(norm(str(get(row, tags, "name") or "")).split())
@@ -125,8 +129,15 @@ def policy_answer(db, src, tags, p, rows):
         clean = rule.replace(",", "")
         pair = re.search(r"(?:Rs\.?|INR|₹|\$)\s*(\d+)\s+or more", clean, re.I)
         local = re.search(r"\bbelow that pay\s+(Rs\.?|INR|₹|\$)\s*(\d+)", clean, re.I)
-        if pair and local and price * p.quantity < int(pair[1]):
+        if "delivery" in topic and pair and local and price * p.quantity < int(pair[1]):
             rule = f"The local delivery charge is {local[1]} {local[2]}. " + rule
+        elif (
+            "delivery" in topic
+            and pair
+            and price * p.quantity >= int(pair[1])
+            and "free delivery" in rule.lower()
+        ):
+            rule = "This qualifies for free local delivery. " + rule
         threshold = re.search(
             r"\b(above|over|below|under|at least)\s*(?:Rs\.?|INR|₹|\$)?\s*(\d+)", clean, re.I
         )
@@ -137,7 +148,7 @@ def policy_answer(db, src, tags, p, rows):
                 total > n or (word == "at least" and total == n)
             ):
                 rule = "This meets the stated price threshold. " + rule
-            if word in ("below", "under") and total < n:
+            if "delivery" in topic and word in ("below", "under") and total < n:
                 fee = re.search(
                     r"(?:pay|fee of|charged)\s*(Rs\.?|INR|₹|\$)\s*(\d+)",
                     clean[threshold.end() :],
@@ -185,6 +196,13 @@ def describe(src, tags, row, p):
             continue
         elif tag == "units" and p.mode == "stock":
             parts.append("Out of stock (0)" if v == 0 else f"{display(v)} available")
+        elif tag == "warranty" and isinstance(v, (int, Decimal)) and "month" in field.lower():
+            parts.append(
+                f"Warranty {display(v)} months"
+                + (f" ({int(v // 12)} years)" if v > 12 and v % 12 == 0 else "")
+            )
+        elif tag == "size" and isinstance(v, (int, Decimal, float)):
+            parts.append(f"{field.capitalize()} {display(v)}")
         elif tag in ("name", "location", "color", "size", "city", "material"):
             parts.append(display(v))
         elif tag == "kind" and str(v).lower() in str(get(row, tags, "name")).lower():
@@ -232,6 +250,8 @@ def respond(db, src, p, message):
     else:
         rows = catalog_query(db, src, tags, p)
     if not rows:
+        if p.op != "rows":
+            return None
         if p.mode not in ("stock", "catalog") or p.policy:
             return None
         names = [f for f in p.filters if tags[f.field] == "name"]
@@ -277,6 +297,10 @@ def respond(db, src, p, message):
                     [f"No match in {shades[0].value}. Available alternatives:"]
                     + [describe(src, tags, r, p) for r in options[: p.limit]]
                 )
+        return None
+    if p.op == "rows" and p.order and rows[0].get(p.order) is None and p.limit == 1:
+        return None
+    if p.mode == "stock" and p.op == "rows" and any(get(r, tags, "units") is None for r in rows):
         return None
     if p.op == "rows" and p.mode == "stock" and all(get(r, tags, "units") == 0 for r in rows):
         # Show other nearby branches only when the original query identifies a site.
