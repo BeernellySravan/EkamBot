@@ -12,7 +12,7 @@ Open [the practice chat](http://127.0.0.1:8011). The local API listens on port 8
 
 ## Choose a table
 
-The local demo shows the connected PostgreSQL database and a table selector. Use **All tables** for questions that need joins, such as availability by product and store. Choosing one table starts a separate chat with only that table's accessible fields. Reopening a chat restores its selection. Private tables are disabled. Counts are read when the demo starts.
+The local demo shows the connected PostgreSQL database and a table selector. Use **All tables** for questions that need joins, such as availability by product and store. Choosing one table starts a separate chat with only that table's accessible fields. Reopening a chat restores its selection. The customers option permits only totals and counts grouped by city or membership tier. It cannot retrieve individual records. Other private tables are disabled. Counts are read when the demo starts.
 
 In the configured local workspace, open the local folder in VS Code. The extracted practice_schema.sql describes the tables and grihasta_practice_data.xlsx is the original workbook. PostgreSQL manages the live files in local\pgdata. Do not edit those files. These local files stay out of Git and the deployment.
 

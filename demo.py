@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from answers import respond
-from app import Chat, RegistryEntry, handoff, work
+from app import Chat, RegistryEntry, customer_counts, handoff, work
 from database import discover, reading
 from language import norm, role, table_kind
 from planner import Plan, Rule, restricted, validate
@@ -44,6 +44,25 @@ def table_menu(url):
         for schema, name in tables:
             alias = aliases.get((schema, name))
             label = name if schema == "public" else f"{schema}.{name}"
+            if (schema, name) in source.customer_groups:
+                key = label
+                groups = source.customer_groups[(schema, name)]
+                scoped = replace(
+                    source,
+                    tables={},
+                    columns={},
+                    primary={},
+                    links=[],
+                    customer_groups={(schema, name): groups},
+                )
+                entries[key] = RegistryEntry(scoped)
+                count = db.execute(
+                    sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(schema, name))
+                ).fetchone()[0]
+                options.append(
+                    f'<option value="{escape(key)}" data-counts="yes">{escape(label)} · {count:,} rows · counts only</option>'
+                )
+                continue
             if alias is None:
                 options.append(f"<option disabled>{escape(label)} · restricted</option>")
                 continue
@@ -55,6 +74,7 @@ def table_menu(url):
                 columns=columns,
                 primary={alias: source.primary.get(alias, [])},
                 links=[],
+                customer_groups={},
             )
             entries[alias] = RegistryEntry(scoped)
             fields = ", ".join(
@@ -123,6 +143,9 @@ def table_fact(src, text):
 async def scoped_reply(body, entry):
     question = Chat(source_id="local", session_id=body.session_id, message=body.message)
     try:
+        if entry.source.customer_groups:
+            result = await asyncio.to_thread(customer_counts, entry.source, body.message, True)
+            return result.model_dump()
         table = next(iter(entry.source.tables))
         tags = {role(*v) for v in entry.source.columns.values()}
         if (

@@ -122,7 +122,10 @@ function renderChat() {
   table.value = current.table || ''
   chat.replaceChildren()
   if (!current.messages.length) {
-    if (current.table) {
+    if (table.selectedOptions[0]?.dataset.counts) {
+      bubble('Customer counts only. Names, phone numbers, IDs and individual records stay private.')
+      chat.append(el('div','columns','Try “How many customers are there in each city?” or “Count customers by membership tier.”'))
+    } else if (current.table) {
       bubble('Searching only ' + current.table + '. For questions that combine tables, choose All tables.')
       chat.append(el('div','columns','Columns · ' + (table.selectedOptions[0]?.dataset.fields || '')))
     } else {

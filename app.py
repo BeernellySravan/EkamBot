@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from psycopg import sql
 from answers import respond
 from schema_match import compare_prices
 from database import discover, reading
@@ -110,6 +111,61 @@ def answer_locally(src, messages, proposed=None):
         return respond(db, src, plan, messages[-1])
 
 
+def customer_counts(src, message, scoped=False):
+    """Only accept complete count requests. Never look up a person or accept a predicate."""
+    if len(src.customer_groups) != 1:
+        return handoff()
+    table, groups = next(iter(src.customer_groups.items()))
+    text = " ".join(message.casefold().strip().rstrip("?.!").split())
+    dimension = r"(?:city|cities|(?:membership |loyalty |member )?tiers?)"
+    if scoped and text in ("how many rows", "how many rows are there", "count rows"):
+        text = "total customers"
+    if scoped and re.fullmatch(
+        r"(?:and |what about )?(?:by |per |in each )?(?:city|(?:membership |loyalty )?tier)", text
+    ):
+        text = "count customers by " + re.sub(
+            r"^(?:and |what about )?(?:by |per |in each )?", "", text
+        )
+    match = re.fullmatch(
+        r"(?:please )?(?:(?:show|give|tell)(?: me)? )?(?:the )?"
+        r"(?:(?:how many|count(?: of)?|number of|total(?: number of)?) (?:registered )?customers?|customers?(?: counts?)?)"
+        r"(?: are there| do (?:we|you) have| are registered)?(?: in total)?"
+        r"(?: (?:grouped )?(?:by|per|in|for|across) (?:each |every )?(" + dimension + r")"
+        r"(?: (?:and|or) (?:by |per |each )?(" + dimension + r"))?)?",
+        text,
+    )
+    if not match or (not match[1] and not re.search(r"\b(counts?|many|number|total)\b", text)):
+        return handoff()
+    dimensions = list(
+        dict.fromkeys("city" if d.startswith("cit") else "tier" for d in match.groups() if d)
+    )
+    if any(len(groups.get(key, [])) != 1 for key in dimensions):
+        return handoff()
+    target = sql.Identifier(*table)
+    with reading(src.config) as db:
+        if not dimensions:
+            n = db.execute(sql.SQL("SELECT count(*) FROM {}").format(target)).fetchone()[0]
+            return Reply(answer=f"Total customers: {n:,}", handoff=False)
+        parts = []
+        for key in dimensions:
+            col = sql.Identifier(groups[key][0])
+            rows = db.execute(
+                sql.SQL(
+                    "SELECT {0}, count(*) FROM {1} GROUP BY {0} ORDER BY 2 DESC, 1 LIMIT 101"
+                ).format(col, target)
+            ).fetchall()
+            if not rows or len(rows) > 100:
+                return handoff()
+            parts.append("Customers by city" if key == "city" else "Customers by membership tier")
+            for label, count in rows:
+                label = (label or "").strip() or "Unspecified"
+                if not re.fullmatch(r"[\w .'-]{1,60}", label) or re.search(r"\d{6}", label):
+                    return handoff()
+                parts.append(f"{label}: {count:,}")
+    answer = "\n".join(parts)
+    return Reply(answer=answer, handoff=False) if len(answer) <= 1000 else handoff()
+
+
 async def work(body, entry):
     global model_paused_until
     message = body.message.strip()
@@ -119,6 +175,8 @@ async def work(body, entry):
         # Fail closed on an unsupported or interrupted turn. A later pronoun
         # must not silently jump back across a handoff to a stale selection.
         conversation.messages = []
+        if re.search(r"\bcustomers?\b", message, re.I) and entry.source.customer_groups:
+            return await asyncio.to_thread(customer_counts, entry.source, message)
         if not message or restricted(message) or (not history and needs_context(message)):
             return handoff()
         messages = history + [message]

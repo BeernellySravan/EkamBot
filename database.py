@@ -83,6 +83,9 @@ class Source:
     links: list = field(default_factory=list)
     primary: dict = field(default_factory=dict)
 
+    # Never include these tables in normal queries, label matching or model input.
+    customer_groups: dict = field(default_factory=dict)
+
     def describe(self):
         return {
             "columns": {
@@ -145,6 +148,15 @@ def discover(url):
         """).fetchall()
         names = {}
         for oid, schema, table, col, kind in rows:
+            if re.fullmatch(r"customers?", table, re.I):
+                groups = src.customer_groups.setdefault((schema, table), {})
+                label = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", col).lower()
+                if kind in ("text", "character varying", "character", "citext"):
+                    if label in ("city", "home_city", "customer_city"):
+                        groups.setdefault("city", []).append(col)
+                    if label in ("membership_tier", "loyalty_tier", "member_tier", "tier"):
+                        groups.setdefault("tier", []).append(col)
+                continue
             if PRIVATE.search(col) or PERSON.search(table):
                 continue
             if CONTACT.search(col) and not re.search(
@@ -154,7 +166,7 @@ def discover(url):
             alias = names.setdefault(oid, table if table not in src.tables else f"t{oid}")
             src.tables[alias] = (schema, table)
             src.columns[alias + "." + col] = (alias, col, kind)
-        if not src.columns:
+        if not src.columns and not src.customer_groups:
             raise ValueError("No visible business tables")
         constraints = db.execute(
             """
