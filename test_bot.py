@@ -334,6 +334,11 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual((plan.order, plan.quantity), ("tours.fare", 2))
         self.assertNotIn("tours.registration_fee", plan.fields)
 
+    def test_include_can_request_output_columns(self):
+        plan = self.plan("Total seats left per title, include the tour names")
+        self.assertEqual(plan.op, "sum")
+        self.assertEqual(plan.fields, ["tours.title"])
+
     def test_unknown_addon_cannot_be_inferred_from_size(self):
         self.assertIsNone(self.plan("Is a metal box included with Dawn Trail?", box_size="text"))
 

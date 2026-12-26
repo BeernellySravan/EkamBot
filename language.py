@@ -757,7 +757,10 @@ def local_plan(db, src, tags, messages, labels=None):
             re.search(r"fine|penalty|late_fee", k, re.I) for k in public
         ):
             return None
-        if re.search(r"\b(included|include|come with|does .* have)\b", text) and not re.search(
+        # "Include the names" is an output instruction, not a benefit inquiry.
+        if re.search(
+            r"\b(included|come with|does .* have|(?:does|do|is|are|can) .+ include)\b", text
+        ) and not re.search(
             r"\b(how many|how much|what|which|when|where|show|list|tell|number|stock|available)\b",
             text,
         ):
