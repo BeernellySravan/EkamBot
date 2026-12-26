@@ -660,6 +660,37 @@ def local_plan(db, src, tags, messages, labels=None):
     message = messages[-1]
     text = norm(message)
     text = re.sub(r"\bkis din band\b", "closed day", text)
+    # A table's record count is independent of any quantity stored in each row.
+    # Match complete, unfiltered requests before label matching or stock summation.
+    records = re.fullmatch(
+        r"(?:how many|count(?: the)?|(?:what is the )?(?:total )?number of) (?:total )?"
+        r"(?:(.+?) (?:row|record|entry)(?: are there)?|"
+        r"(?:row|record|entry)(?: are there| are)? in (?:the )?(.+?)(?: table)?)"
+        r"(?: in total| altogether)?",
+        text,
+    )
+    if records:
+        subject = records[1] or records[2]
+        matches = [
+            t for t, (_, name) in src.tables.items()
+            if table_kind(t) == "public" and norm(column_words(name)) == subject
+        ]
+        if len(matches) == 1:
+            return Plan(mode="lookup", op="count", table=matches[0])
+        return None
+
+    # In a standalone total, "units" is a measure, even if a catalog label
+    # also contains "unit". Leave follow-ups to the normal context resolver.
+    if len(messages) == 1 and re.fullmatch(
+        r"(?:how many (?:stock )?unit(?: are)? (?:left|remaining|in stock|available)"
+        r"(?: in total| altogether| across all stores?)?|total (?:stock )?unit (?:left|in stock))",
+        text,
+    ):
+        units = fields_for(src, tags, "units")
+        if len(units) != 1:
+            return None
+        return Plan(mode="lookup", op="sum", metric=units[0])
+
     # A stored add-on price takes precedence over the general policy topic.
     extra_terms = {
         norm(column_words(src.columns[k][1])).split()[0]
