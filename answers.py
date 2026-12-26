@@ -185,7 +185,13 @@ def describe(src, tags, row, p):
         result = row["$result"]
         if p.op == "avg" and tags.get(p.metric) in ("price", "list"):
             result = round(result, 2)
-        return (group + " — " if group else "") + labels[p.op] + " " + display(result)
+        unit = ""
+        if p.metric and tags[p.metric] == "units" and p.op == "sum":
+            from schema_match import MEASURE_UNITS
+            suffix = column_words(src.columns[p.metric][1]).split("_")[-1]
+            if suffix in MEASURE_UNITS:
+                unit = " " + suffix
+        return (group + " — " if group else "") + labels[p.op] + " " + display(result) + unit
     price = get(row, tags, "price")
     full = get(row, tags, "list")
     parts = []

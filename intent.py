@@ -38,6 +38,93 @@ def date_value(message):
     return None
 
 
+def measured_plan(src, tags, scope, filters, text, message):
+    """Disambiguate rates, package measurements and remaining quantities by unit."""
+    from language import column_words, norm, phrase
+    from schema_match import NUMERIC, PRIVATE, MEASURE_UNITS
+    from planner import Plan
+
+    if not filters:
+        return None
+    keys = [k for k in tags if src.owner(k) in scope and not PRIVATE.search(k)]
+    labels = {k: norm(column_words(src.columns[k][1])) for k in keys}
+    numeric = [k for k in keys if src.columns[k][2] in NUMERIC]
+    names = [k for k in filters if k in labels and tags[k] in ("name", "location", "code")]
+    rules = list(filters.values())
+
+    # Per-unit rates apply only when the quantity uses the same unit, and
+    # must not be multiplied again by the generic item-quantity parser.
+    units = {"daily": "day", "hourly": "hour", "weekly": "week", "monthly": "month",
+             "yearly": "year", "nightly": "night", "annual": "year"}
+    rates = {}
+    for k in numeric:
+        if tags[k] != "price":
+            continue
+        words = labels[k].split()
+        unit = next((units[w] for w in words if w in units), None)
+        if len(words) > 2 and words[-2] == "per":
+            unit = words[-1]
+        if unit:
+            rates[k] = unit
+
+    if names and rates and re.search(r"\b(how much|cost|payout|charge|total|pay|rate|price)\b", text):
+        for key, unit in rates.items():
+            amount = re.search(r"\b(?:for|of|buy|need|want|rent|hire|book) (\d+|\w+) "
+                               + re.escape(unit) + r"\b", text)
+            if not amount:
+                continue
+            n = int(amount[1]) if amount[1].isdigit() else QUANTITIES.get(amount[1])
+            if not n:
+                continue
+            if (n > 100000 or list(rates.values()).count(unit) != 1
+                    or re.search(r"\b(plus|including|added|extra|and|except|discount)\b", text)
+                    or date_value(message) or not any(src.owner(k) == src.owner(key) for k in names)):
+                return Plan(mode="handoff")
+            return Plan(mode="catalog", fields=names + [key], quantity=n, filters=rules)
+
+    # Match numeric physical dimensions to the storage unit, not to a price.
+    unit_pattern = "|".join(sorted(MEASURE_UNITS, key=len, reverse=True))
+    measure = re.search(r"\b(\d+(?:\.\d+)?)\s*(" + unit_pattern + r")\b", message, re.I)
+    if measure:
+        value, unit = measure[1], measure[2].lower()
+        dimensions = [k for k in numeric if tags[k] in ("attribute", "size")
+                      and labels[k].endswith(" " + unit)]
+        if (len(dimensions) == 1 and names and
+                re.search(r"\b(stock|left|remaining|available|availability|price|cost)\b", text)
+                and not re.search(r"\b(under|above|over|below|at least|at most|per|between)\b", text)):
+            dimension = dimensions[0]
+            kind = "units" if re.search(r"\b(stock|left|remaining|available|availability)\b", text) else "price"
+            values = [k for k in numeric if tags[k] == kind and src.owner(k) == src.owner(dimension)]
+            if len(values) == 1:
+                rules.append(Rule(field=dimension, value=value))
+                return Plan(mode="catalog", fields=names + [dimension, values[0]], filters=rules)
+
+    # A request in a physical unit must not default to counting records.
+    measured_stock = [k for k in numeric if tags[k] == "units"
+                      and labels[k].split()[-1] in MEASURE_UNITS
+                      and phrase(text, labels[k].split()[-1])]
+    if len(measured_stock) != 1 or not names:
+        return None
+    key = measured_stock[0]
+    if measure and re.match(r"^(which|list|show) ", text):
+        bound = re.search(r"\b(at least|at most|more than|less than|above|under|over|below)\s*$",
+                          message[:measure.start()], re.I)
+        if bound:
+            ops = {"at least": ">=", "at most": "<=", "more than": ">", "above": ">", "over": ">"}
+            rules.append(Rule(field=key, op=ops.get(bound[1].lower(), "<"), value=measure[1]))
+            sites = [k for k in keys if tags[k] in ("name", "location") and
+                     (phrase(text, labels[k].removesuffix(" name")) or
+                      phrase(text, norm(src.owner(k)))) and k not in filters]
+            if len(sites) == 1:
+                return Plan(mode="lookup", fields=sites + [key], filters=rules)
+            return Plan(mode="handoff")
+    if re.search(r"\b(how many|how much|total|sum)\b", text) and not measure:
+        if re.search(r"\b(per|by|each|price|rate|cost|amount)\b", text):
+            return None
+        return Plan(mode="lookup", op="sum", metric=key, filters=rules)
+    return None
+
+
 def measure_filters(src, tags, filters, text, message, price, unit):
     numeric = [
         k

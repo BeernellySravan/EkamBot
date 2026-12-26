@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from psycopg import sql
 from answers import respond
-from schema_match import compare_prices
+from schema_match import compare_prices, paired_total
 from database import discover, reading
 from language import local_plan, needs_context, role
 from planner import plan_question, restricted, validate
@@ -97,6 +97,12 @@ def answer_locally(src, messages, proposed=None):
     with reading(src.config) as db:
         tags = {k: role(*v) for k, v in src.columns.items()}
 
+        if not proposed and re.search(
+            r"\b(?:instead of|(?:more|less) per \w+|together|altogether|combined|total)\b", messages[-1], re.I
+        ):
+            combined = paired_total(db, src, tags, messages[-1])
+            if combined:
+                return combined
         comparison = re.fullmatch(
             r"how much (more|less) (?:is|does) (.+?) (?:cost )?than (.+?)[?.!]*",
             messages[-1].strip(),

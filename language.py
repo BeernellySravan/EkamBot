@@ -881,6 +881,11 @@ def local_plan(db, src, tags, messages, labels=None):
                 return None
     if unknown_description(text, tags, filters):
         return None
+    from intent import measured_plan
+    if not topic and not (follow and len(messages) > 1):
+        measured = measured_plan(src, tags, public_scope(src, filters, text), filters, text, message)
+        if measured:
+            return measured
     if re.search(r"\b(without|except|excluding|not in)\b", text):
         exclusions = [
             k

@@ -437,6 +437,88 @@ def resolve(src, tags, scope, filters, text):
     return None
 
 
+def paired_total(db, src, tags, message):
+    """Compute a basket or price difference only for two unambiguous catalog entries."""
+    from decimal import Decimal
+    from answers import catalog_query, display
+    from intent import QUANTITIES
+    from language import column_words, label_columns, label_values, norm
+    from planner import validate
+
+    text = norm(message)
+    unit = re.match(r"^how much (?:more|less) per (\w+) (?:is|does) ", text)
+    if unit:
+        operation, separator = "compare", " than "
+    elif re.search(r"\b(?:save|saving|difference)\b", text) and " instead of " in text:
+        operation, separator = "save", " instead of "
+    elif re.search(r"\b(?:total|combined|together|altogether)\b", text) and " and " in text:
+        operation, separator = "total", " and "
+    else:
+        return None
+    if text.count(separator) != 1:
+        return None
+    left, right = text.split(separator)
+    fields = [k for k in label_columns(src, tags) if tags[k] in ("name", "code")
+              and not PRIVATE.search(k)
+              and (tags[k] != "code" or re.search(r"sku|part_number|product_code|item_code", k, re.I))]
+    labels = label_values(db, src, fields, message)
+    totals, metrics = [], []
+    for part in (left, right):
+        hits = [(k, v) for k, vs in labels.items() for v in vs
+                if norm(v) and (" " + norm(v) + " ") in (" " + part + " ")]
+        if len(hits) != 1:
+            return None
+        k, value = hits[0]
+        prefix, suffix = part.split(norm(value), 1)
+        # Reject additional qualifiers such as a site or size rather than
+        # adding two broader lookups that ignore a requested condition.
+        if suffix.strip() not in ("", "together", "altogether", norm(src.owner(k))):
+            return None
+        words = prefix.split()
+        n = 1
+        if words and (words[-1].isdigit() or words[-1] in QUANTITIES):
+            token = words.pop()
+            n = int(token) if token.isdigit() else QUANTITIES[token]
+        if not 1 <= n <= 100000:
+            return None
+        if unit:
+            if words and " ".join(words) != unit[0].strip():
+                return None
+        elif words and not re.fullmatch(
+            r"(?:how much (?:would|will|does) it cost to \w+|how much for|"
+            r"how much (?:do|will|would|can) i save (?:by|when) (?:buying|getting|choosing)|"
+            r"(?:what is )?(?:the )?(?:total|combined)(?: price| cost)? (?:for|of))",
+            " ".join(words),
+        ):
+            return None
+        rates = [f for f in src.columns if src.owner(f) == src.owner(k) and tags[f] == "price"
+                 and not PRIVATE.search(f) and src.columns[f][2] in NUMERIC]
+        if unit:
+            rates = [f for f in rates if norm(column_words(src.columns[f][1])).endswith(" per " + unit[1])]
+        if len(rates) != 1:
+            return None
+        rate = rates[0]
+        plan = Plan(mode="catalog", fields=[k, rate], filters=[Rule(field=k, value=value)], limit=2)
+        validate(src, plan, message, [])
+        rows = catalog_query(db, src, tags, plan)
+        if len(rows) != 1 or rows[0].get(rate) is None:
+            return None
+        totals.append(Decimal(str(rows[0][rate])) * n)
+        metrics.append(rate)
+    if metrics[0] != metrics[1]:
+        return None
+    a, b = totals
+    if operation == "total":
+        return f"Total: {display(a)} + {display(b)} = {display(a + b)}"
+    if operation == "save":
+        if a > b:
+            return f"The first option costs {display(a - b)} more."
+        return f"Savings: {display(b)} - {display(a)} = {display(b - a)}"
+    if a == b:
+        return f"Both cost {display(a)} per {unit[1]}."
+    return f"The first costs {display(abs(a - b))} {'more' if a > b else 'less'} per {unit[1]}."
+
+
 def compare_prices(db, src, tags, match):
     """Compare only two uniquely resolved catalog items with the same price column."""
     from decimal import Decimal
