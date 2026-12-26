@@ -89,7 +89,9 @@ Never drop a critical condition. No markdown."""
 def asks_forecast(text):
     """Recognize speculative changes, while permitting dated schedule lookups."""
     text = " ".join(text.lower().split())
-    if re.search(r"\b(forecast|predict(?:ion)?|speculate|future price|price prediction)\b", text):
+    if re.search(
+        r"\b(forecast|predict(?:ion)?|speculate|future price|price prediction)\b", text
+    ):
         return True
     future = re.search(
         r"\b(will|going to|likely|expected to|next (?:week|month|year|season)|tomorrow|soon|later|in the future|ag[ae]le|agla|badhega|ghatega)\b",
@@ -128,7 +130,7 @@ def restricted(text):
         return True
     return bool(
         re.search(
-            r"\b(refund(?:s|ed|ing)?|money back|charged twice|charged me twice|chargeback|dispute|double charged|"
+            r"\b(enroll? me|reserve |block my |refund(?:s|ed|ing)?|money back|charged twice|charged me twice|chargeback|dispute|double charged|"
             r"another customer|neighbou?r|(?:my|a) (?:friend|colleague|brother|sister).s|customer list|"
             r"(?:give|offer|apply|get) (?:me )?(?:a )?(?:\d+\s*% |extra )?discount|"
             r"(?:someone|somebody) else|other (?:customer|patient|user|guest)s?|"
@@ -149,7 +151,10 @@ async def plan_question(source, history, message):
     if restricted(message):
         return Plan(mode="handoff")
     payload = dict(
-        schema=source.describe(), today=date.today().isoformat(), previous=history, message=message
+        schema=source.describe(),
+        today=date.today().isoformat(),
+        previous=history,
+        message=message,
     )
     url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as client:
@@ -225,7 +230,9 @@ def validate(src, plan, message, history):
     # Even if the planner misclassifies a private record, require a reference
     # supplied in this conversation. Never expose customer identifiers.
     if any(
-        re.search(r"(customer|patient|user|member|client)_?id$", src.columns[k][1], re.I)
+        re.search(
+            r"(customer|patient|user|member|client)_?id$", src.columns[k][1], re.I
+        )
         for k in plan.fields
     ):
         raise ValueError("Private identifier")
@@ -233,7 +240,7 @@ def validate(src, plan, message, history):
         t
         for t in tables
         if re.search(
-            r"order|booking|reservation|invoice|payment|transaction|appointment|shipment|purchase",
+            r"order|booking|reservation|invoice|payment|transaction|appointment|shipment|service_request|purchase",
             t,
             re.I,
         )
@@ -246,7 +253,7 @@ def validate(src, plan, message, history):
             return owner in private_tables and (
                 src.primary.get(owner) == [key]
                 or re.fullmatch(
-                    r"(?:order|booking|reservation|invoice|ticket|tracking|appointment|shipment)_?(?:id|number|code|ref|no)",
+                    r"(?:order|booking|reservation|invoice|ticket|tracking|appointment|shipment|request)_?(?:id|number|code|ref|no)",
                     name,
                     re.I,
                 )
