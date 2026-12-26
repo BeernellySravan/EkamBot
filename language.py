@@ -187,24 +187,28 @@ def find_label(text, labels, tag, subject_words=frozenset()):
         return best
     # An entity noun may also occur inside an unrelated business name.
     # Preserve exact labels above, but do not use that noun as partial evidence.
-    parts = set(text.split()) - subject_words - {
-        "what",
-        "where",
-        "which",
-        "price",
-        "the",
-        "your",
-        "do",
-        "with",
-        "is",
-        "order",
-        "have",
-        "are",
-        "how",
-        "available",
-        "time",
-        "want",
-    }
+    parts = (
+        set(text.split())
+        - subject_words
+        - {
+            "what",
+            "where",
+            "which",
+            "price",
+            "the",
+            "your",
+            "do",
+            "with",
+            "is",
+            "order",
+            "have",
+            "are",
+            "how",
+            "available",
+            "time",
+            "want",
+        }
+    )
     if tag in (
         "name",
         "size",
@@ -695,7 +699,8 @@ def local_plan(db, src, tags, messages, labels=None):
     if records:
         subject = records[1] or records[2]
         matches = [
-            t for t, (_, name) in src.tables.items()
+            t
+            for t, (_, name) in src.tables.items()
             if table_kind(t) == "public" and norm(column_words(name)) == subject
         ]
         if len(matches) == 1:
@@ -799,17 +804,21 @@ def local_plan(db, src, tags, messages, labels=None):
     if filters and not topic:
         # Some questions need facts that a price or product label cannot establish.
         # Match the requested property against accessible fields before fallback.
-        fields = [norm(column_words(src.columns[k][1])) for k in tags
-                  if table_kind(src.owner(k)) == "public"]
-        if re.search(r"\b(contain|contains|contain[s]? any|friendly|compatible|suitable)\b", text):
+        fields = [
+            norm(column_words(src.columns[k][1]))
+            for k in tags
+            if table_kind(src.owner(k)) == "public"
+        ]
+        if re.search(r"\b(contain|friendly|compatible|suitable)\b", text):
             terms = re.split(r"\b(?:contain|friendly|compatible|suitable)\b", text)[-1].split()
             qualifiers = set(terms) - {"any", "a", "the", "for", "with", "to", "added"}
             if not any(qualifiers.intersection(label.split()) for label in fields):
                 return None
     # A permission question needs explicit evidence, not just a matching place.
     if re.match(r"^(?:can|may|could) (?:i|we) (?:take|bring|use|wear|carry|record|film)\b", text):
-        if not any(tags[k] == "flag" and phrase(text, norm(src.columns[k][1]))
-                   for k in cols("flag")):
+        if not any(
+            tags[k] == "flag" and phrase(text, norm(src.columns[k][1])) for k in cols("flag")
+        ):
             return None
     # An unreferenced tracking identifier is not a public catalogue label.
     if re.search(r"^(?:which|list|show|cheapest|most expensive)\b", text):
@@ -825,7 +834,8 @@ def local_plan(db, src, tags, messages, labels=None):
     if not topic and filters:
         descriptions = {
             norm(column_words(src.columns[k][1]))
-            for k in src.columns if table_kind(src.owner(k)) == "public"
+            for k in src.columns
+            if table_kind(src.owner(k)) == "public"
         }
         if re.search(r"\b(bio|biography|profile|background)\b", text) and not any(
             phrase(text, name) and re.search(r"\b(bio|biography|profile|background)\b", name)
@@ -882,8 +892,11 @@ def local_plan(db, src, tags, messages, labels=None):
     if unknown_description(text, tags, filters):
         return None
     from intent import measured_plan
+
     if not topic and not (follow and len(messages) > 1):
-        measured = measured_plan(src, tags, public_scope(src, filters, text), filters, text, message)
+        measured = measured_plan(
+            src, tags, public_scope(src, filters, text), filters, text, message
+        )
         if measured:
             return measured
     if re.search(r"\b(without|except|excluding|not in)\b", text):
@@ -909,12 +922,21 @@ def local_plan(db, src, tags, messages, labels=None):
     when = date_value(message)
     clock = re.search(r"\b(\d{1,2})(?::([0-5]\d))?\s*(am|pm)\b", message, re.I)
     if when and clock:
-        times = [k for k in cols("hours") if src.columns[k][2].startswith("time ")
-                 and not PRIVATE.search(k)]
+        times = [
+            k
+            for k in cols("hours")
+            if src.columns[k][2].split()[0] == "time" and not PRIVATE.search(k)
+        ]
         dates = [k for k in cols("date") if times and src.owner(k) == src.owner(times[0])]
-        names = [k for k in cols("name") if not PRIVATE.search(k)
-                 and (phrase(text, norm(src.owner(k))) or
-                      phrase(text, norm(column_words(src.columns[k][1])).removesuffix(" name")))]
+        names = [
+            k
+            for k in cols("name")
+            if not PRIVATE.search(k)
+            and (
+                phrase(text, norm(src.owner(k)))
+                or phrase(text, norm(column_words(src.columns[k][1])).removesuffix(" name"))
+            )
+        ]
         if not 1 <= int(clock[1]) <= 12 or len(times) != 1 or len(dates) != 1 or len(names) != 1:
             return None
         hour = int(clock[1]) % 12 + 12 * (clock[3].lower() == "pm")
@@ -934,7 +956,7 @@ def local_plan(db, src, tags, messages, labels=None):
         text,
     ):
         place = text.split()[-1]
-        table_noun = any(phrase(text, "in " + norm(t)) for t in scope if norm(t).endswith(place))
+        table_noun = any(text.endswith(" in " + norm(t)) for t in scope)
         if (
             not table_noun
             and not any(tags[k] in ("city", "location", "route") for k in filters)
@@ -1006,8 +1028,10 @@ def local_plan(db, src, tags, messages, labels=None):
             text,
         )
     )
-    wants_available = bool(re.search(r"\b(?:can i|can we) (?:rent|hire|buy|borrow|collect)\b", text)
-                           and re.match(r"^(?:which|what|where) ", text))
+    wants_available = bool(
+        re.search(r"\b(?:can i|can we) (?:rent|hire|buy|borrow|collect)\b", text)
+        and re.match(r"^(?:which|what|where) ", text)
+    )
     if wants_available:
         stock = True
     if re.search("listed|even if sold out|any date", text):
@@ -1021,17 +1045,29 @@ def local_plan(db, src, tags, messages, labels=None):
             # A bare new subject can re-use the last single-property lookup.
             # Keep its measured field, without carrying forward the previous value.
             if (
-                previous.mode in ("lookup", "catalog") and previous.op == "rows"
-                and previous.order is None and len(filters) == len(old) == 1
-                and filters.keys() == old.keys() and not previous.policy
+                previous.mode in ("lookup", "catalog")
+                and previous.op == "rows"
+                and previous.order is None
+                and len(filters) == len(old) == 1
+                and filters.keys() == old.keys()
+                and not previous.policy
             ):
                 key, condition = next(iter(filters.items()))
-                properties = [k for k in previous.fields if tags[k] in
-                              ("flag", "attribute", "state", "date", "hours")]
-                if (tags[key] in ("name", "code", "location")
-                        and len(properties) == 1 and condition.op == "="
-                        and re.fullmatch(r"(?:and|aur|what about|how about)(?: for)? "
-                                         + re.escape(norm(condition.value)), text)):
+                properties = [
+                    k
+                    for k in previous.fields
+                    if tags[k] in ("flag", "attribute", "state", "date", "hours")
+                ]
+                if (
+                    tags[key] in ("name", "code", "location")
+                    and len(properties) == 1
+                    and condition.op == "="
+                    and re.fullmatch(
+                        r"(?:and|aur|what about|how about)(?: for)? "
+                        + re.escape(norm(condition.value)),
+                        text,
+                    )
+                ):
                     previous.filters = [condition]
                     return previous
             if previous.limit == 1 and previous.op == "rows":
@@ -1094,8 +1130,11 @@ def local_plan(db, src, tags, messages, labels=None):
             if (
                 filters
                 and all(tags[k] in ("city", "location") for k in filters)
-                and re.fullmatch(r"(?:and|aur|what about|how about) (?:in |at )?"
-                                 + re.escape(norm(next(iter(filters.values())).value)), text)
+                and re.fullmatch(
+                    r"(?:and|aur|what about|how about) (?:in |at )?"
+                    + re.escape(norm(next(iter(filters.values())).value)),
+                    text,
+                )
                 and previous.mode in ("catalog", "lookup")
                 and previous.limit != 1
                 and any(tags[f.field] in ("city", "location") for f in previous.filters)

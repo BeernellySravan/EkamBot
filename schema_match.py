@@ -58,7 +58,8 @@ def explicit_measure(src, tags, text, message):
 
     count = re.fullmatch(
         r"(?:how many|count|(?:what is the )?(?:total )?number of) (?:the |all )?"
-        r"(.+?)(?: are there| do you have| in total)?", text
+        r"(.+?)(?: are there| do you have| in total)?",
+        text,
     )
     if count and (target := table(count[1])):
         # Inventory can mean either rows or available units. Preserve stock logic.
@@ -68,54 +69,86 @@ def explicit_measure(src, tags, text, message):
     def metric(target, label):
         label = re.sub(r"^(?:a|an|the) ", "", label)
         matches = [
-            k for k, (owner, name, typ) in src.columns.items()
-            if owner == target and typ in NUMERIC and not PRIVATE.search(k)
+            k
+            for k, (owner, name, typ) in src.columns.items()
+            if owner == target
+            and typ in NUMERIC
+            and not PRIVATE.search(k)
             and norm(column_words(name)) == label
-            and (tags[k] in ("units", "price", "list", "size")
-                 or (tags[k] == "attribute" and set(label.split()) & (PUBLIC | DURATION_UNITS | MEASURE_UNITS | {"deposit"})))
+            and (
+                tags[k] in ("units", "price", "list", "size")
+                or (
+                    tags[k] == "attribute"
+                    and set(label.split()) & (PUBLIC | DURATION_UNITS | MEASURE_UNITS | {"deposit"})
+                )
+            )
         ]
         return matches[0] if len(matches) == 1 else None
 
     distinct = re.fullmatch(
         r"(?:how many|count|number of) (?:different |distinct |unique )?(.+?)"
-        r"(?: are there| do you have| are listed| in total)?", text
+        r"(?: are there| do you have| are listed| in total)?",
+        text,
     )
     if distinct:
         noun = distinct[1]
         targets = [
-            k for k, (owner, name, _) in src.columns.items()
-            if tags[k] == "kind" and table_kind(owner) == "public" and not PRIVATE.search(k)
-            and noun in (norm(column_words(name)), norm(column_words(owner) + " " + column_words(name)))
+            k
+            for k, (owner, name, _) in src.columns.items()
+            if tags[k] == "kind"
+            and table_kind(owner) == "public"
+            and not PRIVATE.search(k)
+            and noun
+            in (norm(column_words(name)), norm(column_words(owner) + " " + column_words(name)))
         ]
         if len(targets) == 1:
             return Plan(mode="lookup", op="distinct_count", metric=targets[0])
 
     total = re.fullmatch(
         r"(?:what is (?:the )?)?(total|sum|average|mean|minimum|maximum) (?:of )?"
-        r"(.+?) (?:across|of|for|in) (?:all |the )?(.+)", text
+        r"(.+?) (?:across|of|for|in) (?:all |the )?(.+)",
+        text,
     )
     if total and (target := table(total[3])):
         key = metric(target, total[2])
         if key:
-            op = {"total": "sum", "sum": "sum", "average": "avg", "mean": "avg",
-                  "minimum": "min", "maximum": "max"}[total[1]]
+            op = {
+                "total": "sum",
+                "sum": "sum",
+                "average": "avg",
+                "mean": "avg",
+                "minimum": "min",
+                "maximum": "max",
+            }[total[1]]
             return Plan(mode="lookup", op=op, metric=key)
 
     capacity = re.fullmatch(
         r"(which|list|show|how many) (.+?) (?:can )?(?:seat|hold|accommodate|fit) "
-        r"(at least|at most|more than|less than|up to)? ?(\d+)(?: people| person| guest)?", text
+        r"(at least|at most|more than|less than|up to)? ?(\d+)(?: people| person| guest)?",
+        text,
     )
     if capacity and (target := table(capacity[2])):
-        keys = [k for k, (t, c, typ) in src.columns.items()
-                if t == target and typ in NUMERIC and not PRIVATE.search(k)
-                and norm(column_words(c)) in ("capacity", "seating capacity", "max guest", "seat")]
+        keys = [
+            k
+            for k, (t, c, typ) in src.columns.items()
+            if t == target
+            and typ in NUMERIC
+            and not PRIVATE.search(k)
+            and norm(column_words(c)) in ("capacity", "seating capacity", "max guest", "seat")
+        ]
         if len(keys) == 1:
             key = keys[0]
-            op = {"at most": "<=", "up to": "<=", "more than": ">", "less than": "<"}.get(capacity[3], ">=")
+            op = {"at most": "<=", "up to": "<=", "more than": ">", "less than": "<"}.get(
+                capacity[3], ">="
+            )
             rule = Rule(field=key, op=op, value=capacity[4])
             if capacity[1] == "how many":
                 return Plan(mode="lookup", op="count", table=target, filters=[rule])
-            names = [k for k in tags if src.owner(k) == target and tags[k] == "name" and not PRIVATE.search(k)]
+            names = [
+                k
+                for k in tags
+                if src.owner(k) == target and tags[k] == "name" and not PRIVATE.search(k)
+            ]
             if names:
                 return Plan(mode="catalog", fields=names + [key], filters=[rule])
 
@@ -123,18 +156,31 @@ def explicit_measure(src, tags, text, message):
     comparison = re.fullmatch(
         r"(how many|count|number of|which|list|show) (?:the )?(.+?) (?:have|has|with|where) "
         r"(.+?) (?:is )?(at least|at most|over|above|under|below|more than|less than) "
-        r"(-?\d+(?:\.\d+)?)\s*[?.!]?", message.strip(), re.I
+        r"(-?\d+(?:\.\d+)?)\s*[?.!]?",
+        message.strip(),
+        re.I,
     )
     if comparison and (target := table(norm(comparison[2]))):
         key = metric(target, norm(comparison[3]))
         if not key:
             return Plan(mode="handoff")
-        ops = {"at least": ">=", "at most": "<=", "over": ">", "above": ">",
-               "more than": ">", "under": "<", "below": "<", "less than": "<"}
+        ops = {
+            "at least": ">=",
+            "at most": "<=",
+            "over": ">",
+            "above": ">",
+            "more than": ">",
+            "under": "<",
+            "below": "<",
+            "less than": "<",
+        }
         rule = Rule(field=key, op=ops[comparison[4].lower()], value=comparison[5])
         if comparison[1].lower() in ("which", "list", "show"):
-            names = [k for k in tags if src.owner(k) == target
-                     and tags[k] == "name" and not PRIVATE.search(k)]
+            names = [
+                k
+                for k in tags
+                if src.owner(k) == target and tags[k] == "name" and not PRIVATE.search(k)
+            ]
             if not names:
                 return Plan(mode="handoff")
             return Plan(mode="lookup", fields=names + [key], filters=[rule])
@@ -156,7 +202,10 @@ def resolve(src, tags, scope, filters, text):
         if any(src.owner(k) == table for k in names):
             continue
         codes = [
-            k for k in keys if src.owner(k) == table and tags[k] == "code"
+            k
+            for k in keys
+            if src.owner(k) == table
+            and tags[k] == "code"
             and re.fullmatch(r"sku|(?:product|model|item|catalog|part) (?:code|number)", labels[k])
         ]
         if len(codes) == 1:
@@ -184,11 +233,11 @@ def resolve(src, tags, scope, filters, text):
             if s not in {"name", "title", "label"}
         )
     ]
+
     # A referenced table can supply a label even when the label column
     # doesn't repeat the table's name. The join compiler verifies the path.
     def identity(table):
-        candidates = [k for k in keys if src.owner(k) == table and
-                      tags[k] in ("name", "location")]
+        candidates = [k for k in keys if src.owner(k) == table and tags[k] in ("name", "location")]
         return candidates[0] if len(candidates) == 1 else None
 
     def subject_table(noun):
@@ -196,7 +245,9 @@ def resolve(src, tags, scope, filters, text):
         return targets[0] if len(targets) == 1 else None
 
     if len(filters) == 1 and re.match(r"^(?:which|what) ", text):
-        link = re.fullmatch(r"(?:which|what) (.+?) (?:is|does) (.+?) (?:at|in|from|belong to)", text)
+        link = re.fullmatch(
+            r"(?:which|what) (.+?) (?:is|does) (.+?) (?:at|in|from|belong to)", text
+        )
         if link and norm(rules[0].value) == link[2]:
             target = identity(subject_table(link[1]))
             if target and src.owner(target) != src.owner(rules[0].field):
@@ -204,16 +255,25 @@ def resolve(src, tags, scope, filters, text):
 
     if re.search(r"\b(where|located|region|province|district)\b", text) and len(filters) == 1:
         anchor = rules[0].field
-        areas = [k for k in keys if src.owner(k) == src.owner(anchor)
-                 and labels[k] in {"region", "province", "county", "district", "city"}]
-        if areas and tags[anchor] in ("name", "location") and any(
-            tags[k] == "attribute" for k in areas
-        ) and not re.search(r"\b(price|stock|cheapest|fee|rent|under|above)\b", text):
+        areas = [
+            k
+            for k in keys
+            if src.owner(k) == src.owner(anchor)
+            and labels[k] in {"region", "province", "county", "district", "city"}
+        ]
+        if (
+            areas
+            and tags[anchor] in ("name", "location")
+            and any(tags[k] == "attribute" for k in areas)
+            and not re.search(r"\b(price|stock|cheapest|fee|rent|under|above)\b", text)
+        ):
             return row([anchor] + areas)
 
     # Distinguish available as a recorded status from an integer quantity.
     states = [k for k in filters if tags[k] == "state" and norm(filters[k].value) == "available"]
-    if len(states) == 1 and not re.search(r"\b(cheapest|most|least|youngest|oldest|price|fee|under|over)\b", text):
+    if len(states) == 1 and not re.search(
+        r"\b(cheapest|most|least|youngest|oldest|price|fee|under|over)\b", text
+    ):
         table = src.owner(states[0])
         group = re.search(r"\b(?:at each|per|by|for each) (.+)$", text)
         if group and re.match(r"^(how many|count|number of) ", text):
@@ -230,19 +290,29 @@ def resolve(src, tags, scope, filters, text):
             if tags[k] != "flag" or src.owner(k) != src.owner(label):
                 continue
             attribute = re.sub(r"^(?:is|has|can|accept) ", "", labels[k])
-            if re.fullmatch(r"(?:which|list|show) (?:all )?" + re.escape(norm(src.owner(k)))
-                            + r" (?:are |have |with )?(not )?" + re.escape(attribute), text):
+            if re.fullmatch(
+                r"(?:which|list|show) (?:all )?"
+                + re.escape(norm(src.owner(k)))
+                + r" (?:are |have |with )?(not )?"
+                + re.escape(attribute),
+                text,
+            ):
                 rules.append(Rule(field=k, value="false" if " not " in text else "true"))
                 return row([label])
 
     # Numeric rates can be quoted per unit. Rank the requested rate itself.
-    rates = [k for k in keys if tags[k] == "price" and " per " in labels[k]
-             and phrase(text, labels[k])]
+    rates = [
+        k for k in keys if tags[k] == "price" and " per " in labels[k] and phrase(text, labels[k])
+    ]
     if len(rates) == 1 and re.search(r"\b(highest|lowest|largest|smallest)\b", text):
         rate = rates[0]
         if identities(rate):
-            return row(identities(rate) + [rate], order=rate, limit=1,
-                       descending=bool(re.search(r"\b(highest|largest)\b", text)))
+            return row(
+                identities(rate) + [rate],
+                order=rate,
+                limit=1,
+                descending=bool(re.search(r"\b(highest|largest)\b", text)),
+            )
 
     # A list filtered solely by a local category needs no joins to prices
     # or inventory. Joining those could omit unscheduled or unstocked entries.
@@ -256,7 +326,11 @@ def resolve(src, tags, scope, filters, text):
             and re.fullmatch(
                 r"(?:which|list|show)(?: me)?(?: all| the)? "
                 + re.escape(norm(src.owner(subject)))
-                + r"(?: are| is)?(?: in| of| with)? " + re.escape(norm(rule.value)),
+                + r"(?: are| is)?(?: in| of| with)?(?: the)? "
+                + re.escape(norm(rule.value))
+                + r"(?: "
+                + re.escape(labels[key])
+                + r")?",
                 text,
             )
         ):
@@ -316,7 +390,13 @@ def resolve(src, tags, scope, filters, text):
         wanted.update(("duration", "turnaround", "length", "speed"))
     if rank and rank[1] in ("most recent", "latest", "newest", "earliest", "oldest"):
         wanted.update(("publication", "release", "year"))
-    if rank and rank[1] == "youngest":
+    if (
+        rank
+        and rank[1] in ("youngest", "oldest")
+        and any("age" in words(v) for v in labels.values())
+    ):
+        if rank[1] == "oldest":
+            wanted.difference_update(("publication", "release", "year"))
         wanted.add("age")
     if "duration" in wanted and "long" in text.split():
         wanted.add("turnaround")
@@ -348,14 +428,19 @@ def resolve(src, tags, scope, filters, text):
                 and not re.search(r"\b(which|list|show|only|without)\b", text)
             ):
                 scores[k] = len(terms) + 1
-        elif (tags[k] == "attribute" and src.columns[k][2] in NUMERIC
-              and field & (MEASURE_UNITS | DURATION_UNITS)
-              and (field - MEASURE_UNITS - DURATION_UNITS) & wanted
-              and (rank or filters) and not re.search(r"\b(under|below|above|at least|at most)\b", text)):
+        elif (
+            tags[k] == "attribute"
+            and src.columns[k][2] in NUMERIC
+            and field & (MEASURE_UNITS | DURATION_UNITS)
+            and (field - MEASURE_UNITS - DURATION_UNITS) & wanted
+            and (rank or filters)
+            and not re.search(r"\b(under|below|above|at least|at most)\b", text)
+        ):
             scores[k] = len(overlap) + int(phrase(text, label))
-        elif (tags[k] in ("attribute", "date", "size", "name", "kind", "hours")
-              and (overlap & PUBLIC or (overlap & DURATION_UNITS
-                   and phrase(text, label) and src.columns[k][2] in NUMERIC))):
+        elif tags[k] in ("attribute", "date", "size", "name", "kind", "hours") and (
+            overlap & PUBLIC
+            or (overlap & DURATION_UNITS and phrase(text, label) and src.columns[k][2] in NUMERIC)
+        ):
             if (
                 tags[k] == "name"
                 and label.endswith(" name")
@@ -425,12 +510,17 @@ def resolve(src, tags, scope, filters, text):
             "newest",
             "slowest",
         )
+        if "age" in words(labels[key]) and rank[1] in ("oldest", "youngest"):
+            desc = rank[1] == "oldest"
         if "speed" in words(labels[key]) and rank[1] in ("fastest", "slowest"):
             desc = not desc
         return row(ids + [key], order=key, descending=desc, limit=1)
     if (
         filters
-        and (phrase(text, labels[key]) or re.search(r"\b(what|which|who|how|does|is|can|tell|do|when)\b", text))
+        and (
+            phrase(text, labels[key])
+            or re.search(r"\b(what|which|who|how|does|is|can|tell|do|when)\b", text)
+        )
         and not re.search(r"\b(cheapest|price|cost|stock|under|over|fee|fare|average)\b", text)
     ):
         return row(ids + [key])
@@ -458,14 +548,22 @@ def paired_total(db, src, tags, message):
     if text.count(separator) != 1:
         return None
     left, right = text.split(separator)
-    fields = [k for k in label_columns(src, tags) if tags[k] in ("name", "code")
-              and not PRIVATE.search(k)
-              and (tags[k] != "code" or re.search(r"sku|part_number|product_code|item_code", k, re.I))]
+    fields = [
+        k
+        for k in label_columns(src, tags)
+        if tags[k] in ("name", "code")
+        and not PRIVATE.search(k)
+        and (tags[k] != "code" or re.search(r"sku|part_number|product_code|item_code", k, re.I))
+    ]
     labels = label_values(db, src, fields, message)
     totals, metrics = [], []
     for part in (left, right):
-        hits = [(k, v) for k, vs in labels.items() for v in vs
-                if norm(v) and (" " + norm(v) + " ") in (" " + part + " ")]
+        hits = [
+            (k, v)
+            for k, vs in labels.items()
+            for v in vs
+            if norm(v) and (" " + norm(v) + " ") in (" " + part + " ")
+        ]
         if len(hits) != 1:
             return None
         k, value = hits[0]
@@ -485,16 +583,26 @@ def paired_total(db, src, tags, message):
             if words and " ".join(words) != unit[0].strip():
                 return None
         elif words and not re.fullmatch(
-            r"(?:how much (?:would|will|does) it cost to \w+|how much for|"
+            r"(?:how much (?:would|will|does) it cost to (?:get|buy|adopt|order|purchase)|how much for|"
             r"how much (?:do|will|would|can) i save (?:by|when) (?:buying|getting|choosing)|"
             r"(?:what is )?(?:the )?(?:total|combined)(?: price| cost)? (?:for|of))",
             " ".join(words),
         ):
             return None
-        rates = [f for f in src.columns if src.owner(f) == src.owner(k) and tags[f] == "price"
-                 and not PRIVATE.search(f) and src.columns[f][2] in NUMERIC]
+        rates = [
+            f
+            for f in src.columns
+            if src.owner(f) == src.owner(k)
+            and tags[f] == "price"
+            and not PRIVATE.search(f)
+            and src.columns[f][2] in NUMERIC
+        ]
         if unit:
-            rates = [f for f in rates if norm(column_words(src.columns[f][1])).endswith(" per " + unit[1])]
+            rates = [
+                f
+                for f in rates
+                if norm(column_words(src.columns[f][1])).endswith(" per " + unit[1])
+            ]
         if len(rates) != 1:
             return None
         rate = rates[0]

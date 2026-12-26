@@ -188,6 +188,7 @@ def describe(src, tags, row, p):
         unit = ""
         if p.metric and tags[p.metric] == "units" and p.op == "sum":
             from schema_match import MEASURE_UNITS
+
             suffix = column_words(src.columns[p.metric][1]).split("_")[-1]
             if suffix in MEASURE_UNITS:
                 unit = " " + suffix
