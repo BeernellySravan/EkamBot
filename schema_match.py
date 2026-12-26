@@ -147,6 +147,24 @@ def resolve(src, tags, scope, filters, text):
             if s not in {"name", "title", "label"}
         )
     ]
+    # A list filtered solely by a local category needs no joins to prices
+    # or inventory. Joining those could omit unscheduled or unstocked entries.
+    if len(subjects) == 1 and len(filters) == 1:
+        subject = subjects[0]
+        key, rule = next(iter(filters.items()))
+        if (
+            src.owner(key) == src.owner(subject)
+            and tags[key] in ("attribute", "kind", "color", "material")
+            and rule.op == "="
+            and re.fullmatch(
+                r"(?:which|list|show)(?: me)?(?: all| the)? "
+                + re.escape(norm(src.owner(subject)))
+                + r"(?: are| is)?(?: in| of| with)? " + re.escape(norm(rule.value)),
+                text,
+            )
+        ):
+            return row([subject])
+
     distinct = re.search(r"\b(?:different|distinct|unique)\s+(\w+)", text)
     if distinct and re.search(r"\b(how many|count|number of)\b", text):
         targets = [

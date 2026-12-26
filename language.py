@@ -158,7 +158,7 @@ def similar(a, b):
     return abs(len(a) - len(b)) <= 1 and SequenceMatcher(None, a, b).ratio() >= 0.87
 
 
-def find_label(text, labels, tag):
+def find_label(text, labels, tag, subject_words=frozenset()):
     """Match full labels first, then distinctive words, then a unique near spelling."""
     forms = set(map(norm, labels)) - {""}
     hits = [v for v in forms if phrase(text, v)]
@@ -176,7 +176,9 @@ def find_label(text, labels, tag):
         if any(not phrase(best, v) for v in hits):
             raise ValueError("Multiple choices for one field")
         return best
-    parts = set(text.split()) - {
+    # An entity noun may also occur inside an unrelated business name.
+    # Preserve exact labels above, but do not use that noun as partial evidence.
+    parts = set(text.split()) - subject_words - {
         "what",
         "where",
         "which",
@@ -275,6 +277,12 @@ def modifier_text(text, tags, labels):
 def lookups(src, tags, text, labels):
     matches = {}
     modifiers = modifier_text(text, tags, labels)
+    subject_words = {
+        word
+        for table, (_, raw) in src.tables.items()
+        if table_kind(table) == "public" and phrase(text, norm(column_words(raw)))
+        for word in norm(column_words(raw)).split()
+    }
     for k, values in labels.items():
         tag = tags[k]
         col = src.columns[k][1]
@@ -292,7 +300,8 @@ def lookups(src, tags, text, labels):
                 continue
         if tag == "state" and " or " in text:
             continue
-        value = find_label(search, values, tag)
+        ignored = subject_words if tag in ("name", "location") else frozenset()
+        value = find_label(search, values, tag, ignored)
         if not value and tag == "kind" and phrase(search, "vegetarian"):
             value = find_label("veg", values, tag)
         if not value:
