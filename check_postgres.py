@@ -57,6 +57,11 @@ INSERT INTO events VALUES
 INSERT INTO gadgets VALUES
 (1,'Leaf','Tablet','Blue',190,8),(2,'Leaf','Tablet','Red',200,13),
 (3,'Glow','Tablet','Blue',340,0);
+ALTER TABLE gadgets ADD COLUMN charging_connector text;
+UPDATE gadgets SET charging_connector='USB-C' WHERE model='Leaf';
+ALTER TABLE workshops ADD COLUMN "instructionLanguage" text;
+UPDATE workshops SET "instructionLanguage"='Malayalam' WHERE title='Arbor';
+ALTER TABLE gadgets ADD COLUMN internal_access_level int DEFAULT 17;
 INSERT INTO clients VALUES (1,'Private Client','555-0100');
 INSERT INTO bookings VALUES ('JB-72','confirmed',1,'Private Client','private@example.invalid');
 INSERT INTO invoices VALUES (72,'paid',875);
@@ -121,6 +126,13 @@ CASES = [
     ("aj", "Was booking JB-72 delayed?", None, []),
     ("ak", "Will tuition for Arbor rise next year?", None, []),
     ("al", "Will Leaf tablets get cheaper next week?", None, []),
+    ("am", "What is the charging connector of the Leaf tablet?", ["USB-C"], [190, 17]),
+    ("an", "What is the charging connector of the Glow tablet?", None, ["USB-C"]),
+    ("ao", "What is the instruction language for Arbor?", ["Malayalam"], []),
+    ("ap", "What is the instruction language for the Leaf tablet?", None, ["Malayalam"]),
+    ("aq", "What is the internal access level for Leaf?", None, [17]),
+    ("ar", "How much will a Leaf tablet cost next month?", None, [190]),
+    ("as", "What is the charging connector?", None, ["USB-C"]),
 ]
 
 

@@ -69,8 +69,12 @@ def only_recent_record(messages, reference):
     return None
 
 
+def column_words(name):
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).lower().replace(" ", "_")
+
+
 def role(t, c, typ):
-    c = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", c).lower().replace(" ", "_")
+    c = column_words(c)
     t = t.lower()
     if re.search(r"policy|policies|rules|faq|terms", t):
         return (
@@ -370,7 +374,7 @@ def public_scope(src, filters, text):
     return reached
 
 
-def requested_feature(src, tags, text):
+def requested_feature(src, tags, text, scope):
     """Only answer a feature question from a column which actually describes it."""
     for phrase_re, field_re in (
         (r"insurance", r"insurance"),
@@ -399,13 +403,58 @@ def requested_feature(src, tags, text):
             found = [
                 k
                 for k in tags
-                if table_kind(src.owner(k)) == "public"
-                and re.search(field_re, src.columns[k][1], re.I)
+                if src.owner(k) in scope and re.search(field_re, src.columns[k][1], re.I)
             ]
             if len(found) != 1:
                 raise ValueError("Unknown or ambiguous feature")
             return found[0]
     return None
+
+
+def catalog_detail(src, tags, text, filters):
+    """Read an explicitly named specification on the identified item itself."""
+    # Limit open-ended field matching to customer-facing specifications.
+    # Never treat an arbitrary column name as permission to display its value.
+    detail = r"\b(connector|language|format|diameter|width|height|depth|length|resolution|voltage|frequency|edition|year|level|compatibility|interface|wattage)\b"
+    if not re.search(r"\b(what|which|tell me|show me)\b", text) or not re.search(detail, text):
+        return None
+    subjects = {src.owner(k) for k in filters if tags[k] in ("name", "code")}
+    matches = []
+    mentioned = False
+    for k in fields_for(src, tags, "attribute"):
+        table, column, typ = src.columns[k]
+        label = norm(column_words(column))
+        if " " not in label or not phrase(text, label) or not re.search(detail, label):
+            continue
+        mentioned = True
+        if table not in subjects or re.search(
+            r"\b(internal|admin|customer|staff|employee|member|user|private|supplier|vendor|access|security|account|owner|birth|audit|note|risk|profit|margin)\b",
+            norm(column_words(table)) + " " + label,
+        ):
+            continue
+        if typ in (
+            "text",
+            "character varying",
+            "character",
+            "citext",
+            "integer",
+            "bigint",
+            "smallint",
+            "numeric",
+            "real",
+            "double precision",
+        ):
+            matches.append(k)
+    if len(matches) > 1:
+        raise ValueError("Ambiguous product detail")
+    if not matches:
+        # A request for a missing specification must not degrade into a price list.
+        if mentioned or re.search(
+            r"\b(?:what (?:is|s)|which|show me|tell me) (?:the |its )?\w+ " + detail, text
+        ):
+            raise ValueError("Unverified product detail")
+        return None
+    return matches[0]
 
 
 def asks_material(text):
@@ -627,7 +676,8 @@ def local_plan(db, src, tags, messages, labels=None):
             return None
         condition = filters[exclusions[0]]
         condition.op = "!=" if condition.op == "=" else "not_word"
-    feature = requested_feature(src, tags, text)
+    scope = public_scope(src, filters, text)
+    feature = requested_feature(src, tags, text, scope)
     if re.search(r"\b(?:at|in|near) (?:the )?([a-z]{3,})(?: (?:store|outlet|branch|city))?$", text):
         place = text.split()[-1]
         if (
@@ -761,6 +811,15 @@ def local_plan(db, src, tags, messages, labels=None):
             filters = old
     scope = public_scope(src, filters, text)
     prices, units = cols("price") or cols("list"), cols("units")
+    if not topic and not feature and not asks_material(text):
+        detail = catalog_detail(src, tags, text, filters)
+        if detail:
+            fields = [
+                k
+                for k in cols("name", "kind", "color", "size")
+                if src.owner(k) == src.owner(detail)
+            ]
+            return Plan(mode="catalog", fields=fields + [detail], filters=list(filters.values()))
     if asks_material(text) and not topic:
         material = cols("material")
         if not material or not any(tags[k] in ("name", "code", "kind") for k in filters):

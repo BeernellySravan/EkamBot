@@ -8,7 +8,14 @@ from decimal import Decimal
 from psycopg import sql
 
 from engine import query
-from language import asks_material, asks_timing_comparison, fields_for, norm, role
+from language import (
+    asks_material,
+    asks_timing_comparison,
+    column_words,
+    fields_for,
+    norm,
+    role,
+)
 from planner import Rule
 
 
@@ -182,7 +189,7 @@ def describe(src, tags, row, p):
     for k, v in row.items():
         if v is None:
             continue
-        field = src.columns[k][1].replace("_", " ")
+        field = column_words(src.columns[k][1]).replace("_", " ")
         tag = tags[k]
         if tag == "price" and isinstance(v, (int, Decimal, float)):
             amount = display(v)
@@ -317,6 +324,13 @@ def respond(db, src, p, message):
         rows = catalog_query(db, src, tags, p)
     if p.mode == "record" and asks_timing_comparison(message):
         return timing_answer(src, tags, rows[0], message) if len(rows) == 1 else None
+    if p.mode in ("lookup", "catalog") and p.op == "rows":
+        for field in p.fields:
+            if tags[field] == "attribute" and (
+                not rows
+                or any(row.get(field) is None or not str(row[field]).strip() for row in rows)
+            ):
+                return None
     if asks_material(norm(message)) and (
         not rows or any(get(row, tags, "material") is None for row in rows)
     ):

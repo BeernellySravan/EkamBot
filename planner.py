@@ -104,7 +104,7 @@ def asks_forecast(text):
         and (
             change
             or re.search(
-                r"\b(?:what will .* (?:cost|price|fare|rate)|(?:price|fare|rate)s? (?:be |for )?(?:next|tomorrow)|will .* (?:be worth|cost in))\b",
+                r"\b(?:what will .* (?:cost|price|fare|rate)|(?:price|fare|rate)s? (?:be |for )?(?:next|tomorrow)|will .* (?:be worth|cost (?:in|next|tomorrow|later)))\b",
                 text,
             )
         )

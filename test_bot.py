@@ -11,8 +11,8 @@ from pydantic import ValidationError
 import app as service
 from database import Source, options
 from engine import join_tree, query
-from language import find_label, local_plan, role, unknown_description
-from planner import Plan, Rule, validate
+from language import catalog_detail, find_label, local_plan, role, unknown_description
+from planner import Plan, Rule, restricted, validate
 
 
 def synthetic_source():
@@ -158,6 +158,19 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 class PlannerTests(unittest.TestCase):
     def setUp(self):
         self.src = synthetic_source()
+
+    def test_similar_detail_names_require_one_identifiable_column(self):
+        for name in ("guide_language", "guideLanguage"):
+            self.src.columns["tours." + name] = ("tours", name, "text")
+        tags = {k: role(*v) for k, v in self.src.columns.items()}
+        filters = {"tours.title": Rule(field="tours.title", value="Sunrise")}
+        with self.assertRaises(ValueError):
+            catalog_detail(self.src, tags, "what is the guide language for sunrise", filters)
+
+    def test_forecasts_and_known_schedules_are_distinct(self):
+        self.assertTrue(restricted("How much will the scenic tour cost next year?"))
+        self.assertFalse(restricted("What time will the scenic tour depart tomorrow?"))
+        self.assertFalse(restricted("How much will 3 tickets cost?"))
 
     def test_private_reference_must_match_customer_message(self):
         for k, msg in [
