@@ -816,7 +816,7 @@ def local_plan(db, src, tags, messages, labels=None):
     if "safe for" in text:
         # Only report an explicit catalog flag for the requested audience.
         # A price, general compatibility flag or description cannot establish safety.
-        audience = re.search(r"safe for (?:a |an |the )?(\w+)$", text)
+        audience = re.search(r"\bsafe for (?:a |an |the )?(\w+)$", text)
         names = [k for k in filters if tags[k] == "name"]
         flags = [
             k
