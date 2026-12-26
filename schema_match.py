@@ -12,7 +12,8 @@ sunlight watering rating age speed bandwidth data limit allowance capacity range
 height length depth width resolution voltage power weight volume distance
 material color colour size warranty coverage origin destination expiry validity
 energy storage battery mileage fuel engine seat difficulty elevation altitude
-temperature humidity pressure distance rating level runtime intensity skill""".split()
+temperature humidity pressure distance rating level runtime intensity skill
+gear bedroom bathroom room minute second hour day month watt liter litre passenger port wheel""".split()
 )
 PRIVATE = re.compile(
     r"internal|admin|customer|member(?!ship)|staff|employee|user|private|supplier|vendor|access|security|account|owner|birth|audit|note|risk|profit|margin|personal|secret|token|credential|contact|phone|email|address|tenant|salary|cost_price|wholesale",
@@ -35,6 +36,65 @@ NUMERIC = {"integer", "smallint", "bigint", "numeric", "real", "double precision
 RANK = re.compile(
     r"\b(shortest|longest|fastest|slowest|most recent|latest|newest|earliest|oldest|highest|lowest|largest|smallest|fewest|most)\b"
 )
+
+
+def explicit_measure(src, tags, text, message):
+    """Resolve complete requests against public schema names, without guessing a metric."""
+    from language import column_words, norm, table_kind
+
+    tables = {}
+    for t, (_, raw) in src.tables.items():
+        if table_kind(t) == "public" and not PRIVATE.search(t):
+            tables.setdefault(norm(column_words(raw)), []).append(t)
+
+    def table(subject):
+        choices = tables.get(subject, [])
+        return choices[0] if len(choices) == 1 else None
+
+    count = re.fullmatch(
+        r"(?:how many|count|(?:what is the )?(?:total )?number of) (?:the |all )?"
+        r"(.+?)(?: are there| do you have| in total)?", text
+    )
+    if count and (target := table(count[1])):
+        # Inventory can mean either rows or available units. Preserve stock logic.
+        if count[1] not in {"stock", "inventory", "unit"}:
+            return Plan(mode="lookup", op="count", table=target)
+
+    def metric(target, label):
+        matches = [
+            k for k, (owner, name, typ) in src.columns.items()
+            if owner == target and typ in NUMERIC and not PRIVATE.search(k)
+            and norm(column_words(name)) == label
+            and (tags[k] in ("units", "price", "list", "size")
+                 or (tags[k] == "attribute" and set(label.split()) & PUBLIC))
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    total = re.fullmatch(
+        r"(?:what is (?:the )?)?(total|sum|average|mean|minimum|maximum) (?:of )?"
+        r"(.+?) (?:across|of|for|in) (?:all |the )?(.+)", text
+    )
+    if total and (target := table(total[3])):
+        key = metric(target, total[2])
+        if key:
+            op = {"total": "sum", "sum": "sum", "average": "avg", "mean": "avg",
+                  "minimum": "min", "maximum": "max"}[total[1]]
+            return Plan(mode="lookup", op=op, metric=key)
+
+    # Match the original number so normalizing punctuation cannot turn 2.5 into 25.
+    comparison = re.fullmatch(
+        r"(?:how many|count|number of) (?:the )?(.+?) (?:have|has|with|where) "
+        r"(.+?) (?:is )?(at least|at most|over|above|under|below|more than|less than) "
+        r"(-?\d+(?:\.\d+)?)\s*[?.!]?", message.strip(), re.I
+    )
+    if comparison and (target := table(norm(comparison[1]))):
+        key = metric(target, norm(comparison[2]))
+        if not key:
+            return Plan(mode="handoff")
+        ops = {"at least": ">=", "at most": "<=", "over": ">", "above": ">",
+               "more than": ">", "under": "<", "below": "<", "less than": "<"}
+        rule = Rule(field=key, op=ops[comparison[3].lower()], value=comparison[4])
+        return Plan(mode="lookup", table=target, op="count", filters=[rule])
 
 
 def resolve(src, tags, scope, filters, text):

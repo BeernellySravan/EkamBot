@@ -143,7 +143,7 @@ def role(t, c, typ):
     if re.search("material|fabric|composition|made_of|constructed_from|^textile$", c):
         return "material"
     if re.search(
-        r"name|label|title|model|physician|brand|instructor|^doctor$|^item$|^service$|^product$|^dish$|^course$|^artist$",
+        r"name|label|title|model|^topic$|physician|brand|instructor|^doctor$|^item$|^service$|^product$|^dish$|^course$|^artist$",
         c,
     ):
         return "name"
@@ -660,6 +660,11 @@ def local_plan(db, src, tags, messages, labels=None):
     message = messages[-1]
     text = norm(message)
     text = re.sub(r"\bkis din band\b", "closed day", text)
+    from schema_match import explicit_measure
+
+    measure = explicit_measure(src, tags, text, message)
+    if measure:
+        return measure
     # A table's record count is independent of any quantity stored in each row.
     # Match complete, unfiltered requests before label matching or stock summation.
     records = re.fullmatch(
