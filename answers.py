@@ -45,9 +45,7 @@ def lines(parts):
 
 
 def get(row, tags, kind):
-    return next(
-        (v for k, v in row.items() if tags.get(k) == kind and v is not None), None
-    )
+    return next((v for k, v in row.items() if tags.get(k) == kind and v is not None), None)
 
 
 def policy_rows(db, src, tags):
@@ -58,8 +56,7 @@ def policy_rows(db, src, tags):
             (
                 k
                 for k in fields_for(src, tags, "topic")
-                if src.owner(k) == table
-                and src.columns[k][2] in ("text", "character varying")
+                if src.owner(k) == table and src.columns[k][2] in ("text", "character varying")
             ),
             None,
         )
@@ -79,9 +76,7 @@ def policy_answer(db, src, tags, p, rows):
     topic = norm(p.policy)
     relevant = [v for k, v in policies.items() if topic in k.split() or k == topic]
     if not relevant:
-        relevant = [
-            v for k, v in policies.items() if k.startswith(topic) and len(topic) > 3
-        ]
+        relevant = [v for k, v in policies.items() if k.startswith(topic) and len(topic) > 3]
     if len(relevant) != 1:
         return None
     rule = relevant[0]
@@ -92,9 +87,7 @@ def policy_answer(db, src, tags, p, rows):
         (
             v
             for k, v in row.items()
-            if "deliver" in k.lower()
-            and "promis" not in k.lower()
-            and isinstance(v, date)
+            if "deliver" in k.lower() and "promis" not in k.lower() and isinstance(v, date)
         ),
         None,
     )
@@ -119,11 +112,7 @@ def policy_answer(db, src, tags, p, rows):
             return f"The standard return deadline is {display(end)}. {rule}"
     if "warrant" in topic:
         months = next(
-            (
-                v
-                for k, v in row.items()
-                if "month" in k.lower() and tags.get(k) == "warranty"
-            ),
+            (v for k, v in row.items() if "month" in k.lower() and tags.get(k) == "warranty"),
             None,
         )
         if delivered and isinstance(months, int) and len(rows) == 1:
@@ -142,9 +131,7 @@ def policy_answer(db, src, tags, p, rows):
             words = set(norm(str(get(row, tags, "name") or "")).split())
             for text in policies.values():
                 for line in re.split(r"(?<=\.)\s+", text):
-                    if "trial" in line.lower() and words.intersection(
-                        norm(line).split()
-                    ):
+                    if "trial" in line.lower() and words.intersection(norm(line).split()):
                         rule = line
     if price is not None and len(rows) == 1:
         clean = rule.replace(",", "")
@@ -178,9 +165,7 @@ def policy_answer(db, src, tags, p, rows):
                     re.I,
                 )
                 if fee:
-                    rule = (
-                        f"At this price the local charge is {fee[1]} {fee[2]}. " + rule
-                    )
+                    rule = f"At this price the local charge is {fee[1]} {fee[2]}. " + rule
     return rule
 
 
@@ -196,9 +181,7 @@ def describe(src, tags, row, p):
         }
         if row.get("$result") is None:
             return None
-        group = ", ".join(
-            display(v) for k, v in row.items() if k != "$result" and v is not None
-        )
+        group = ", ".join(display(v) for k, v in row.items() if k != "$result" and v is not None)
         result = row["$result"]
         if p.op == "avg" and tags.get(p.metric) in ("price", "list"):
             result = round(result, 2)
@@ -216,12 +199,7 @@ def describe(src, tags, row, p):
             suffix = ""
             if p.quantity > 1:
                 amount = f"{p.quantity} × {amount} = {display(p.quantity * v)}"
-            if (
-                full
-                and v == price
-                and isinstance(full, (int, Decimal, float))
-                and full > 0
-            ):
+            if full and v == price and isinstance(full, (int, Decimal, float)) and full > 0:
                 if full > v:
                     suffix = f" ({display(full - v)} off {display(full)}, {round(100 * (full - v) / full)}%)"
                 elif v == full:
@@ -231,11 +209,7 @@ def describe(src, tags, row, p):
             continue
         elif tag == "units" and p.mode == "stock":
             parts.append("Out of stock (0)" if v == 0 else f"{display(v)} available")
-        elif (
-            tag == "warranty"
-            and isinstance(v, (int, Decimal))
-            and "month" in field.lower()
-        ):
+        elif tag == "warranty" and isinstance(v, (int, Decimal)) and "month" in field.lower():
             parts.append(
                 f"Warranty {display(v)} months"
                 + (f" ({int(v // 12)} years)" if v > 12 and v % 12 == 0 else "")
@@ -255,9 +229,7 @@ def catalog_query(db, src, tags, p):
     """Do not present retired or blocked variants as purchasable."""
     tables = {
         src.owner(k)
-        for k in p.fields
-        + [f.field for f in p.filters]
-        + [k for k in (p.metric, p.order) if k]
+        for k in p.fields + [f.field for f in p.filters] + [k for k in (p.metric, p.order) if k]
     }
     if p.table:
         tables.add(p.table)
@@ -274,8 +246,7 @@ def catalog_query(db, src, tags, p):
             "citext",
         ):
             extra.extend(
-                Rule(field=k, op="!=", value=v)
-                for v in ("discontinued", "retired", "inactive")
+                Rule(field=k, op="!=", value=v) for v in ("discontinued", "retired", "inactive")
             )
     active = p.model_copy(update={"filters": p.filters + extra})
     return query(db, src, active)
@@ -292,9 +263,7 @@ def timing_answer(src, tags, row, message):
         "completion": r"complet|finish",
         "shipment": r"shipp|dispatch",
     }
-    requested = {
-        k for k, pattern in events.items() if re.search(pattern, message.lower())
-    }
+    requested = {k for k, pattern in events.items() if re.search(pattern, message.lower())}
     if "arrival" in requested and re.search(r"\border\b", message, re.I):
         requested.add("delivery")
     # The record name 'shipment' need not refer to dispatch.
@@ -344,11 +313,7 @@ def timing_answer(src, tags, row, message):
     if done == due:
         conclusion = "on time"
     else:
-        conclusion = (
-            duration
-            + ("s" if amount != 1 else "")
-            + (" late" if done > due else " early")
-        )
+        conclusion = duration + ("s" if amount != 1 else "") + (" late" if done > due else " early")
     return f"{label} was {conclusion}. Expected {display(due)}. Actual {display(done)}."
 
 
@@ -368,10 +333,7 @@ def respond(db, src, p, message):
         for field in p.fields:
             if tags[field] == "attribute" and (
                 not rows
-                or any(
-                    row.get(field) is None or not str(row[field]).strip()
-                    for row in rows
-                )
+                or any(row.get(field) is None or not str(row[field]).strip() for row in rows)
             ):
                 return None
     if asks_material(norm(message)) and (
@@ -394,9 +356,7 @@ def respond(db, src, p, message):
             found = query(
                 db,
                 src,
-                p.model_copy(
-                    update=dict(fields=info, filters=names, order=None, limit=2)
-                ),
+                p.model_copy(update=dict(fields=info, filters=names, order=None, limit=2)),
             )
             if len(found) == 1:
                 row = found[0]
@@ -414,22 +374,16 @@ def respond(db, src, p, message):
                             src,
                             tags,
                             p.model_copy(
-                                update=dict(
-                                    fields=info, filters=similar, order=None, limit=5
-                                )
+                                update=dict(fields=info, filters=similar, order=None, limit=5)
                             ),
                         )
                         labels = [str(get(r, tags, "name")) for r in related[:5]]
                         if labels:
-                            answer += (
-                                " Similar options include " + ", ".join(labels) + "."
-                            )
+                            answer += " Similar options include " + ", ".join(labels) + "."
                     return answer
         shades = [f for f in p.filters if tags[f.field] == "color"]
         if shades and len(p.filters) > len(shades):
-            other = p.model_copy(
-                update={"filters": [f for f in p.filters if f not in shades]}
-            )
+            other = p.model_copy(update={"filters": [f for f in p.filters if f not in shades]})
             options = catalog_query(db, src, tags, other)
             if options:
                 return lines(
@@ -439,17 +393,9 @@ def respond(db, src, p, message):
         return None
     if p.op == "rows" and p.order and rows[0].get(p.order) is None and p.limit == 1:
         return None
-    if (
-        p.mode == "stock"
-        and p.op == "rows"
-        and any(get(r, tags, "units") is None for r in rows)
-    ):
+    if p.mode == "stock" and p.op == "rows" and any(get(r, tags, "units") is None for r in rows):
         return None
-    if (
-        p.op == "rows"
-        and p.mode == "stock"
-        and all(get(r, tags, "units") == 0 for r in rows)
-    ):
+    if p.op == "rows" and p.mode == "stock" and all(get(r, tags, "units") == 0 for r in rows):
         # Show other nearby branches only when the original query identifies a site.
         place = [f for f in p.filters if tags[f.field] == "location"]
         city = next((k for k in rows[0] if tags[k] == "city" and rows[0][k]), None)
@@ -457,23 +403,15 @@ def respond(db, src, p, message):
             criteria = [f for f in p.filters if f not in place] + [
                 Rule(field=city, value=str(rows[0][city]))
             ]
-            nearby = catalog_query(
-                db, src, tags, p.model_copy(update={"filters": criteria})
-            )
+            nearby = catalog_query(db, src, tags, p.model_copy(update={"filters": criteria}))
             rows += [r for r in nearby if (get(r, tags, "units") or 0) > 0]
     # For a location list, state common item details once, keeping each
     # quantity next to its own location. Do not compress distinct variants.
-    if (
-        p.mode == "stock"
-        and p.op == "rows"
-        and 1 < len(rows) <= p.limit
-        and not p.policy
-    ):
+    if p.mode == "stock" and p.op == "rows" and 1 < len(rows) <= p.limit and not p.policy:
         common = {
             k: v
             for k, v in rows[0].items()
-            if tags[k] not in ("location", "city", "units")
-            and all(r[k] == v for r in rows)
+            if tags[k] not in ("location", "city", "units") and all(r[k] == v for r in rows)
         }
         if any(tags[k] == "price" and k not in common for k in rows[0]):
             common = {k: v for k, v in common.items() if tags[k] != "list"}
@@ -481,12 +419,18 @@ def respond(db, src, p, message):
             get(r, tags, "location") and get(r, tags, "units") is not None for r in rows
         ):
             parts = [describe(src, tags, common, p)]
-            for r in sorted(
-                rows[: p.limit], key=lambda r: get(r, tags, "units"), reverse=True
-            ):
+            for r in sorted(rows[: p.limit], key=lambda r: get(r, tags, "units"), reverse=True):
                 details = {k: v for k, v in r.items() if k not in common}
                 parts.append(describe(src, tags, details, p))
             return lines(parts)
+    if p._charges:
+        if len(rows) != 1 or p.op != "rows":
+            return None
+        amounts = [rows[0].get(k) for k in p._charges]
+        if len(amounts) != 2 or not all(type(v) in (int, float, Decimal) for v in amounts):
+            return None
+        base, extra = map(lambda v: Decimal(str(v)), amounts)
+        return f"{p.quantity} × {display(base)} + {display(extra)} = {display(p.quantity * base + extra)}"
     parts = [describe(src, tags, r, p) for r in rows[: p.limit]]
     if len(rows) > p.limit and p.limit > 1:
         parts.append(f"Showing the first {p.limit} matches.")

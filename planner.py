@@ -8,7 +8,7 @@ from datetime import date
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 
 class Rule(BaseModel):
@@ -40,6 +40,8 @@ class Plan(BaseModel):
     quantity: int = Field(1, ge=1, le=100000)
     policy: str = Field("", max_length=80)
     anchor: bool = False
+    # Local-only calculation. Both keys must also be validated output fields.
+    _charges: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 INSTRUCTIONS = """Plan one read-only customer service lookup, never SQL. Output ONLY a JSON
@@ -89,9 +91,7 @@ Never drop a critical condition. No markdown."""
 def asks_forecast(text):
     """Recognize speculative changes, while permitting dated schedule lookups."""
     text = " ".join(text.lower().split())
-    if re.search(
-        r"\b(forecast|predict(?:ion)?|speculate|future price|price prediction)\b", text
-    ):
+    if re.search(r"\b(forecast|predict(?:ion)?|speculate|future price|price prediction)\b", text):
         return True
     future = re.search(
         r"\b(will|going to|likely|expected to|next (?:week|month|year|season)|tomorrow|soon|later|in the future|ag[ae]le|agla|badhega|ghatega)\b",
@@ -230,9 +230,7 @@ def validate(src, plan, message, history):
     # Even if the planner misclassifies a private record, require a reference
     # supplied in this conversation. Never expose customer identifiers.
     if any(
-        re.search(
-            r"(customer|patient|user|member|client)_?id$", src.columns[k][1], re.I
-        )
+        re.search(r"(customer|patient|user|member|client)_?id$", src.columns[k][1], re.I)
         for k in plan.fields
     ):
         raise ValueError("Private identifier")

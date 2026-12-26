@@ -59,7 +59,7 @@ def measure_filters(src, tags, filters, text, message, price, unit):
     if (
         unit
         and re.search(
-            r"(cheapest|lowest|most expensive|highest|which|with seat|largest|show|list).*(available|in stock)",
+            r"(cheapest|lowest|most expensive|highest|which|with seat|largest|show|list).*(available|in stock|can order)",
             text,
         )
         and not re.search("even if sold out|including sold out", text)
@@ -186,6 +186,17 @@ def select_operation(src, tags, p, text, price, unit):
                     return aggregate("distinct_count", candidates[0])
         if len(named) == 1:
             p.table = named[0]
+        elif (
+            len(
+                subjects := {
+                    src.owner(f.field)
+                    for f in p.filters
+                    if tags[f.field] in ("state", "kind", "code", "name")
+                }
+            )
+            == 1
+        ):
+            p.table = subjects.pop()
         elif len(tables) == 1:
             p.table = tables.pop()
         elif len(src.tables) == 1:
@@ -225,7 +236,7 @@ def select_operation(src, tags, p, text, price, unit):
             if amount:
                 p.limit = max(1, min(40, int(amount[1])))
         qty = re.search(
-            r"\b(?:for|buy|want|need)\s+(\d+|[a-z]+)\b(?!\s*(?:seater|door|cm|ft|inch|kg|gb|guest|night|day|hour))",
+            r"\b(?:for|buy|want|need|would|will|cost of)\s+(\d+|[a-z]+)\b(?!\s*(?:seater|door|cm|ft|inch|kg|gb|guest|night|day|hour))",
             text,
         )
         if qty and not date_value(text):
