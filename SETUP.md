@@ -18,7 +18,7 @@ The demo uses browser session storage for up to 40 chats with the latest 120 mes
 
 ## Fresh installation
 
-Use Python 3.11 and PostgreSQL. Keep the organizer's ZIP outside this repository. Run these commands from a fresh clone.
+Use Python 3.11 and PostgreSQL. Keep the organizer's ZIP out of Git. Run these commands from a fresh clone.
 
 ```powershell
 py -3.11 -m venv .venv
@@ -53,17 +53,15 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO practice_reader;
 
 ## Checks
 
-Run from the project directory. The first command needs no database. The second starts the local demo, checks both HTTP routes, replays the organizer's examples in session order and exits. The third requires PostgreSQL to be running and prints each practice response beside the expected answer.
+The configured local copy uses the organizer's ZIP at local\official.zip. It contains the workbook and 30 example messages. The demo queries the imported PostgreSQL tables. Both the ZIP and local database are ignored by Git.
 
-```powershell
-.\.venv\Scripts\python.exe -m unittest -v
-.\.venv\Scripts\python.exe run_demo.py --verify "C:\path\to\pack.zip"
-.\.venv\Scripts\python.exe check_pack.py "C:\path\to\pack.zip"
-```
+Run the following from the project folder while the servers are stopped. On a fresh clone use the path to your own copy of the official ZIP.
 
-The number check flags missing facts. It cannot grade meaning, units, extra facts or eligibility reasoning. Read the actual answers.
+~~~powershell
+.\.venv\Scripts\python.exe run_demo.py --verify .\local\official.zip
+~~~
 
-For an independent schema test, use `python check_postgres.py` inside the environment while the local database is running. The owner needs permission to create a temporary database. This test creates a uniquely named local database, loads fictional data, tests with the reader, then drops only that fixture. The bot itself never creates databases.
+The command starts the demo, checks the two API routes and replays the official examples in conversation order. The automated check compares handoffs and required numbers. To inspect the full replies while PostgreSQL is running, use check_pack.py with the same ZIP. Review the meaning and units separately.
 
 ## API
 

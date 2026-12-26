@@ -16,11 +16,10 @@ Use Python 3.11 in a virtual environment.
 
 ```sh
 python -m pip install -r requirements-dev.txt
-python -m unittest
 python -m uvicorn app:app --host 127.0.0.1 --port 8010 --no-access-log
 ```
 
-See [local setup](SETUP.md) for database import, practice replay and the separate demo page. Once configured, run `python run_demo.py` and open [the demo](http://127.0.0.1:8011/).
+The official practice pack stays out of Git. See [local setup](SETUP.md) for database import, practice replay and the separate demo page. Once configured, run `python run_demo.py` and open [the demo](http://127.0.0.1:8011/).
 
 The local demo's **Chat History** lets you search, resume or delete practice conversations in the current browser tab.
 

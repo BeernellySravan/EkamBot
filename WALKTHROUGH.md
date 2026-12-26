@@ -21,7 +21,7 @@ A question about another customer's phone number, a refund request, a missing fa
 - The second lookup uses current data. Availability can change between turns.
 - The API has no customer identity field. Requiring an order reference and hiding personal fields reduces exposure. A production business should authenticate ownership before releasing personal order information.
 - Source IDs live in one process. After a restart the caller must reconnect.
-- The supplied examples and synthetic tests give evidence about those cases only. The hidden databases determine the competition result.
+- The supplied examples give evidence about the practice data only. The hidden databases determine the competition result.
 
 ## Preparing for a live code change
 
