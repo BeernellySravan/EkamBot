@@ -286,5 +286,46 @@ class PlannerTests(unittest.TestCase):
         self.assertIsNone(only_recent_record(["Booking 31", "Find a ferry"], ref))
 
 
+class SchemaTests(unittest.TestCase):
+    def plan(self, message, **columns):
+        src = synthetic_source()
+        for name, kind in columns.items():
+            src.columns["tours." + name] = ("tours", name, kind)
+        tags = {key: role(*meta) for key, meta in src.columns.items()}
+        return local_plan(None, src, tags, [message], {"tours.title": ["Dawn Trail"]})
+
+    def test_capacity_is_not_city_or_inventory(self):
+        self.assertEqual(role("boats", "seating_capacity", "integer"), "size")
+        plan = self.plan("How many people can Dawn Trail seat?", seating_capacity="integer")
+        self.assertIn("tours.seating_capacity", plan.fields)
+        self.assertEqual(plan.op, "rows")
+
+    def test_action_requires_person(self):
+        self.assertTrue(restricted("Please reserve a tour for me"))
+        self.assertTrue(restricted("Can you enroll me in the class?"))
+
+    def test_fee_is_added_once(self):
+        plan = self.plan(
+            "What would three Dawn Trail tours plus one service fee cost?", service_fee="numeric"
+        )
+        self.assertEqual(plan.quantity, 3)
+        self.assertEqual(plan._charges, ("tours.fare", "tours.service_fee"))
+
+    def test_missing_context(self):
+        self.assertIsNone(self.plan("How many seats are left?"))
+
+    def test_named_property_beats_count(self):
+        plan = self.plan(
+            "How many free withdrawals does Dawn Trail offer?", free_withdrawals="integer"
+        )
+        self.assertIn("tours.free_withdrawals", plan.fields)
+        self.assertEqual(plan.op, "rows")
+
+    def test_date_selects_requested_entity(self):
+        plan = self.plan("Which tours start on 9 July 2027?")
+        self.assertEqual(plan.fields, ["tours.title"])
+        self.assertEqual(plan.filters[0].value, "2027-07-09")
+
+
 if __name__ == "__main__":
     unittest.main()
