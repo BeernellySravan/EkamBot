@@ -294,6 +294,54 @@ class SchemaTests(unittest.TestCase):
         tags = {key: role(*meta) for key, meta in src.columns.items()}
         return local_plan(None, src, tags, [message], {"tours.title": ["Dawn Trail"]})
 
+    def test_measure_is_not_inventory(self):
+        plan = self.plan("How many pages does Dawn Trail have?", page_count="integer")
+        self.assertEqual(plan.op, "rows")
+        self.assertIn("tours.page_count", plan.fields)
+
+    def test_safe_named_attribute(self):
+        plan = self.plan("Who wrote Dawn Trail?", author="text", internal_author="text")
+        self.assertIn("tours.author", plan.fields)
+        self.assertNotIn("tours.internal_author", plan.fields)
+
+    def test_ambiguous_measure_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.plan(
+                "What is the elevation of Dawn Trail?",
+                start_elevation="integer",
+                end_elevation="integer",
+            )
+
+    def test_direction_and_single_winner(self):
+        plan = self.plan("Which tour has the shortest duration?", duration_minutes="integer")
+        self.assertEqual(
+            (plan.order, plan.descending, plan.limit), ("tours.duration_minutes", False, 1)
+        )
+
+    def test_attribute_threshold(self):
+        plan = self.plan("Show tours with more than 50 pages", page_count="integer")
+        self.assertIn(Rule(field="tours.page_count", op=">", value="50"), plan.filters)
+
+    def test_distinct_public_field(self):
+        plan = self.plan("How many different directors are there?", director="text")
+        self.assertEqual((plan.op, plan.metric), ("distinct_count", "tours.director"))
+
+    def test_one_time_charge_does_not_change_base(self):
+        plan = self.plan(
+            "How much would two Dawn Trail tours cost excluding registration?",
+            registration_fee="integer",
+        )
+        self.assertEqual((plan.order, plan.quantity), ("tours.fare", 2))
+        self.assertNotIn("tours.registration_fee", plan.fields)
+
+    def test_unknown_addon_cannot_be_inferred_from_size(self):
+        self.assertIsNone(self.plan("Is a metal box included with Dawn Trail?", box_size="text"))
+
+    def test_flag_lookup_does_not_require_true(self):
+        plan = self.plan("Does Dawn Trail include a guide?", guide_included="boolean")
+        self.assertIn("tours.guide_included", plan.fields)
+        self.assertEqual([f.field for f in plan.filters], ["tours.title"])
+
     def test_capacity_is_not_city_or_inventory(self):
         self.assertEqual(role("boats", "seating_capacity", "integer"), "size")
         plan = self.plan("How many people can Dawn Trail seat?", seating_capacity="integer")
