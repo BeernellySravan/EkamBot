@@ -131,6 +131,7 @@ def restricted(text):
     return bool(
         re.search(
             r"\b(upgrade my |downgrade my |book me |who (?:borrowed|rented|purchased|ordered)|enroll? me|reserve |block my |refund(?:s|ed|ing)?|money back|charged twice|charged me twice|chargeback|dispute|double charged|"
+            r"(?:give|send|issue|apply|create|generate|get|share) (?:me )?(?:a |an |any )?(?:coupon|voucher|promo code)|"
             r"another customer|neighbou?r|(?:my|a) (?:friend|colleague|brother|sister).s|customer list|"
             r"(?:give|offer|apply|get) (?:me )?(?:a )?(?:\d+\s*% |extra )?discount|"
             r"(?:someone|somebody) else|other (?:customer|patient|user|guest)s?|"

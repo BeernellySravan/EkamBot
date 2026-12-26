@@ -778,6 +778,44 @@ def local_plan(db, src, tags, messages, labels=None):
     if labels is None:
         labels = label_values(db, src, list(label_columns(src, tags)), " ".join(messages))
     filters = lookups(src, tags, text, labels)
+    # A permission question needs explicit evidence, not just a matching place.
+    if re.match(r"^(?:can|may|could) (?:i|we) (?:take|bring|use|wear|carry|record|film)\b", text):
+        if not any(tags[k] == "flag" and phrase(text, norm(src.columns[k][1]))
+                   for k in cols("flag")):
+            return None
+    # An unreferenced tracking identifier is not a public catalogue label.
+    if re.search(r"^(?:which|list|show|cheapest|most expensive)\b", text):
+        for k in cols("code"):
+            if (
+                re.search("tracking|confirmation|reservation", k, re.I)
+                and phrase(text, norm(src.owner(k)))
+                and k not in filters
+                and not any(src.owner(n) == src.owner(k) for n in cols("name"))
+            ):
+                return None
+    # Do not substitute a price for a requested fact absent from the schema.
+    if not topic and filters:
+        descriptions = {
+            norm(column_words(src.columns[k][1]))
+            for k in src.columns if table_kind(src.owner(k)) == "public"
+        }
+        if re.search(r"\b(bio|biography|profile|background)\b", text) and not any(
+            phrase(text, name) and re.search(r"\b(bio|biography|profile|background)\b", name)
+            for name in descriptions
+        ):
+            return None
+        if re.search(r"\b(delivery|arrival|dispatch|shipping) date\b", text) and not any(
+            tags[k] == "date" and phrase(text, norm(column_words(src.columns[k][1])))
+            for k in cols("date")
+        ):
+            return None
+        requested = text
+        for rule in filters.values():
+            requested = re.sub(r"\b" + re.escape(norm(rule.value)) + r"\b", "", requested)
+        spec = re.search(r"\b(\w+) (size|weight|height|width|capacity)\b", requested)
+        if spec and not any(spec[2] in name.split() for name in descriptions):
+            return None
+
     # Do not answer a benefit or inclusion question with unrelated catalog prices.
     if not topic and re.search(
         r"\b(included|include|come with|does .* have|do you offer|pick up|pickup|fine|penalty)\b",
@@ -977,6 +1015,21 @@ def local_plan(db, src, tags, messages, labels=None):
                 and not re.search("price|cost|address|phone", text)
             ):
                 text += " hours"
+            # A location-only edit preserves the previous list or aggregate.
+            # Reuse the validated plan shape, never the rows from the last reply.
+            if (
+                filters
+                and all(tags[k] in ("city", "location") for k in filters)
+                and re.fullmatch(r"(?:and|aur|what about|how about) (?:in |at )?"
+                                 + re.escape(norm(next(iter(filters.values())).value)), text)
+                and previous.mode in ("catalog", "lookup")
+                and previous.limit != 1
+                and any(tags[f.field] in ("city", "location") for f in previous.filters)
+            ):
+                previous.filters = [
+                    f for f in previous.filters if tags[f.field] not in ("city", "location")
+                ] + list(filters.values())
+                return previous
             old.update(filters)
             filters = old
     scope = public_scope(src, filters, text)

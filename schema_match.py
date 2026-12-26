@@ -13,7 +13,7 @@ height length depth width resolution voltage power weight volume distance
 material color colour size warranty coverage origin destination expiry validity
 energy storage battery mileage fuel engine seat difficulty elevation altitude
 temperature humidity pressure distance rating level runtime intensity skill
-gear bedroom bathroom room minute second hour day month watt liter litre passenger port wheel""".split()
+gear bedroom bathroom watt liter litre wheel""".split()
 )
 PRIVATE = re.compile(
     r"internal|admin|customer|member(?!ship)|staff|employee|user|private|supplier|vendor|access|security|account|owner|birth|audit|note|risk|profit|margin|personal|secret|token|credential|contact|phone|email|address|tenant|salary|cost_price|wholesale",
@@ -32,6 +32,7 @@ ALIASES = {
     "lengthy": "duration",
     "recently": "recent",
 }
+DURATION_UNITS = {"minute", "second", "hour", "day", "month"}
 NUMERIC = {"integer", "smallint", "bigint", "numeric", "real", "double precision"}
 RANK = re.compile(
     r"\b(shortest|longest|fastest|slowest|most recent|latest|newest|earliest|oldest|highest|lowest|largest|smallest|fewest|most)\b"
@@ -66,7 +67,7 @@ def explicit_measure(src, tags, text, message):
             if owner == target and typ in NUMERIC and not PRIVATE.search(k)
             and norm(column_words(name)) == label
             and (tags[k] in ("units", "price", "list", "size")
-                 or (tags[k] == "attribute" and set(label.split()) & PUBLIC))
+                 or (tags[k] == "attribute" and set(label.split()) & (PUBLIC | DURATION_UNITS)))
         ]
         return matches[0] if len(matches) == 1 else None
 
@@ -83,17 +84,23 @@ def explicit_measure(src, tags, text, message):
 
     # Match the original number so normalizing punctuation cannot turn 2.5 into 25.
     comparison = re.fullmatch(
-        r"(?:how many|count|number of) (?:the )?(.+?) (?:have|has|with|where) "
+        r"(how many|count|number of|which|list|show) (?:the )?(.+?) (?:have|has|with|where) "
         r"(.+?) (?:is )?(at least|at most|over|above|under|below|more than|less than) "
         r"(-?\d+(?:\.\d+)?)\s*[?.!]?", message.strip(), re.I
     )
-    if comparison and (target := table(norm(comparison[1]))):
-        key = metric(target, norm(comparison[2]))
+    if comparison and (target := table(norm(comparison[2]))):
+        key = metric(target, norm(comparison[3]))
         if not key:
             return Plan(mode="handoff")
         ops = {"at least": ">=", "at most": "<=", "over": ">", "above": ">",
                "more than": ">", "under": "<", "below": "<", "less than": "<"}
-        rule = Rule(field=key, op=ops[comparison[3].lower()], value=comparison[4])
+        rule = Rule(field=key, op=ops[comparison[4].lower()], value=comparison[5])
+        if comparison[1].lower() in ("which", "list", "show"):
+            names = [k for k in tags if src.owner(k) == target
+                     and tags[k] == "name" and not PRIVATE.search(k)]
+            if not names:
+                return Plan(mode="handoff")
+            return Plan(mode="lookup", fields=names + [key], filters=[rule])
         return Plan(mode="lookup", table=target, op="count", filters=[rule])
 
 
@@ -106,6 +113,17 @@ def resolve(src, tags, scope, filters, text):
     keys = [k for k in tags if src.owner(k) in scope and not PRIVATE.search(k)]
     labels = {k: norm(column_words(src.columns[k][1])) for k in keys}
     names = [k for k in keys if tags[k] == "name"]
+    # A catalogue can use a public SKU instead of a title. Never enumerate
+    # tracking or reference numbers just because they are the only identifier.
+    for table in scope:
+        if any(src.owner(k) == table for k in names):
+            continue
+        codes = [
+            k for k in keys if src.owner(k) == table and tags[k] == "code"
+            and re.fullmatch(r"sku|(?:product|model|item|catalog|part) (?:code|number)", labels[k])
+        ]
+        if len(codes) == 1:
+            names.extend(codes)
     rules = list(filters.values())
 
     def row(fields, **kwargs):
@@ -115,7 +133,7 @@ def resolve(src, tags, scope, filters, text):
         same = [k for k in names if src.owner(k) == src.owner(field)]
         return (
             same
-            or [k for k in keys if tags[k] == "code" and src.owner(k) == src.owner(field)]
+            or [k for k in filters if tags[k] == "code" and src.owner(k) == src.owner(field)]
             or [k for k in filters if tags[k] in ("name", "location", "code")]
         )
 
@@ -210,7 +228,9 @@ def resolve(src, tags, scope, filters, text):
                 and not re.search(r"\b(which|list|show|only|without)\b", text)
             ):
                 scores[k] = len(terms) + 1
-        elif tags[k] in ("attribute", "date", "size", "name", "kind", "hours") and overlap & PUBLIC:
+        elif (tags[k] in ("attribute", "date", "size", "name", "kind", "hours")
+              and (overlap & PUBLIC or (overlap & DURATION_UNITS
+                   and phrase(text, label) and src.columns[k][2] in NUMERIC))):
             if (
                 tags[k] == "name"
                 and label.endswith(" name")
@@ -284,7 +304,7 @@ def resolve(src, tags, scope, filters, text):
         return row(ids + [key], order=key, descending=desc, limit=1)
     if (
         filters
-        and re.search(r"\b(what|which|who|how|does|is|can|tell|do|when)\b", text)
+        and (phrase(text, labels[key]) or re.search(r"\b(what|which|who|how|does|is|can|tell|do|when)\b", text))
         and not re.search(r"\b(cheapest|price|cost|stock|under|over|fee|fare|average)\b", text)
     ):
         return row(ids + [key])

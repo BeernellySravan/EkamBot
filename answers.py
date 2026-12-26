@@ -336,7 +336,13 @@ def respond(db, src, p, message):
                 or any(row.get(field) is None or not str(row[field]).strip() for row in rows)
             ):
                 return None
-    if asks_material(norm(message)) and (
+    # A table name such as "fabrics" can also be a material synonym.
+    subject_text = norm(message)
+    for t in src.tables:
+        subject = norm(src.tables[t][1])
+        if subject in ("fabric", "textile", "material") and subject in subject_text.split():
+            subject_text = re.sub(r"\b" + subject + r"\b", "", subject_text)
+    if asks_material(subject_text) and (
         not rows or any(get(row, tags, "material") is None for row in rows)
     ):
         return None
