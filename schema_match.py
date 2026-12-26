@@ -13,13 +13,14 @@ height length depth width resolution voltage power weight volume distance
 material color colour size warranty coverage origin destination expiry validity
 energy storage battery mileage fuel engine seat difficulty elevation altitude
 temperature humidity pressure distance rating level runtime intensity skill
-gear bedroom bathroom watt liter litre wheel""".split()
+gear bedroom bathroom watt liter litre wheel breed species region province district county""".split()
 )
 PRIVATE = re.compile(
     r"internal|admin|customer|member(?!ship)|staff|employee|user|private|supplier|vendor|access|security|account|owner|birth|audit|note|risk|profit|margin|personal|secret|token|credential|contact|phone|email|address|tenant|salary|cost_price|wholesale",
     re.I,
 )
 ALIASES = {
+    "old": "age",
     "wrote": "author",
     "written": "author",
     "writer": "author",
@@ -32,10 +33,13 @@ ALIASES = {
     "lengthy": "duration",
     "recently": "recent",
 }
+# Exact matches for measured attributes can include unfamiliar business nouns.
+# Only expose catalog measures with a recognizable unit and a non-private name.
+MEASURE_UNITS = {"g", "mg", "kg", "km", "cm", "mm", "ml", "hz", "kw", "kwh", "gb", "mb"}
 DURATION_UNITS = {"minute", "second", "hour", "day", "month"}
 NUMERIC = {"integer", "smallint", "bigint", "numeric", "real", "double precision"}
 RANK = re.compile(
-    r"\b(shortest|longest|fastest|slowest|most recent|latest|newest|earliest|oldest|highest|lowest|largest|smallest|fewest|most)\b"
+    r"\b(shortest|longest|fastest|slowest|most recent|latest|newest|earliest|oldest|highest|lowest|largest|smallest|fewest|youngest|least(?! expensive)|most)\b"
 )
 
 
@@ -62,14 +66,29 @@ def explicit_measure(src, tags, text, message):
             return Plan(mode="lookup", op="count", table=target)
 
     def metric(target, label):
+        label = re.sub(r"^(?:a|an|the) ", "", label)
         matches = [
             k for k, (owner, name, typ) in src.columns.items()
             if owner == target and typ in NUMERIC and not PRIVATE.search(k)
             and norm(column_words(name)) == label
             and (tags[k] in ("units", "price", "list", "size")
-                 or (tags[k] == "attribute" and set(label.split()) & (PUBLIC | DURATION_UNITS)))
+                 or (tags[k] == "attribute" and set(label.split()) & (PUBLIC | DURATION_UNITS | MEASURE_UNITS | {"deposit"})))
         ]
         return matches[0] if len(matches) == 1 else None
+
+    distinct = re.fullmatch(
+        r"(?:how many|count|number of) (?:different |distinct |unique )?(.+?)"
+        r"(?: are there| do you have| are listed| in total)?", text
+    )
+    if distinct:
+        noun = distinct[1]
+        targets = [
+            k for k, (owner, name, _) in src.columns.items()
+            if tags[k] == "kind" and table_kind(owner) == "public" and not PRIVATE.search(k)
+            and noun in (norm(column_words(name)), norm(column_words(owner) + " " + column_words(name)))
+        ]
+        if len(targets) == 1:
+            return Plan(mode="lookup", op="distinct_count", metric=targets[0])
 
     total = re.fullmatch(
         r"(?:what is (?:the )?)?(total|sum|average|mean|minimum|maximum) (?:of )?"
@@ -219,12 +238,16 @@ def resolve(src, tags, scope, filters, text):
         wanted.update(("duration", "turnaround", "length", "speed"))
     if rank and rank[1] in ("most recent", "latest", "newest", "earliest", "oldest"):
         wanted.update(("publication", "release", "year"))
+    if rank and rank[1] == "youngest":
+        wanted.add("age")
     if "duration" in wanted and "long" in text.split():
         wanted.add("turnaround")
     scores = {}
     for k, label in labels.items():
         field = words(label)
         overlap = field & wanted
+        if tags[k] == "state" and filters and phrase(text, label) and k not in filters:
+            scores[k] = len(field) + 1
         if tags[k] == "flag":
             terms = field - {
                 "is",
@@ -239,13 +262,19 @@ def resolve(src, tags, scope, filters, text):
                 "with",
                 "offer",
             }
+            joined = re.sub(r"^(?:is|has|can) ", "", label).replace(" ", "")
             if (
                 terms
-                and terms <= wanted
+                and (terms <= wanted or (len(joined) >= 6 and joined in text.replace(" ", "")))
                 and filters
                 and not re.search(r"\b(which|list|show|only|without)\b", text)
             ):
                 scores[k] = len(terms) + 1
+        elif (tags[k] == "attribute" and src.columns[k][2] in NUMERIC
+              and field & (MEASURE_UNITS | DURATION_UNITS)
+              and (field - MEASURE_UNITS - DURATION_UNITS) & wanted
+              and (rank or filters) and not re.search(r"\b(under|below|above|at least|at most)\b", text)):
+            scores[k] = len(overlap) + int(phrase(text, label))
         elif (tags[k] in ("attribute", "date", "size", "name", "kind", "hours")
               and (overlap & PUBLIC or (overlap & DURATION_UNITS
                    and phrase(text, label) and src.columns[k][2] in NUMERIC))):
@@ -268,7 +297,8 @@ def resolve(src, tags, scope, filters, text):
                 "capacity",
                 "storage",
             } and not (
-                field & {"publication", "release"}
+                (rank and "capacity" in overlap)
+                or field & {"publication", "release"}
                 or label in ("language", "publication year", "release year")
             ):
                 continue

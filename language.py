@@ -140,6 +140,8 @@ def role(t, c, typ):
         return "size"
     if re.search("category|type|class|family|kind|section|department|style|cabin|tier|diet", c):
         return "kind"
+    if c.endswith("_name") and norm(c[:-5]) == norm(t):
+        return "name"
     if re.search("material|fabric|composition|made_of|constructed_from|^textile$", c):
         return "material"
     if re.search(
@@ -153,6 +155,13 @@ def role(t, c, typ):
 def similar(a, b):
     if min(len(a), len(b)) < 3 or not a.isalpha() or not b.isalpha():
         return False
+    if len(a) == len(b) and len(a) >= 5:
+        # Only use a transposition if find_label can resolve it unambiguously.
+        different = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+        if len(different) == 2:
+            i, j = different
+            if j == i + 1 and (a[i], a[j]) == (b[j], b[i]):
+                return True
     if len(a) + 1 == len(b) and any(b[:i] + b[i + 1 :] == a for i in range(1, len(b) - 1)):
         return True
     return abs(len(a) - len(b)) <= 1 and SequenceMatcher(None, a, b).ratio() >= 0.87
@@ -787,6 +796,16 @@ def local_plan(db, src, tags, messages, labels=None):
     if labels is None:
         labels = label_values(db, src, list(label_columns(src, tags)), " ".join(messages))
     filters = lookups(src, tags, text, labels)
+    if filters and not topic:
+        # Some questions need facts that a price or product label cannot establish.
+        # Match the requested property against accessible fields before fallback.
+        fields = [norm(column_words(src.columns[k][1])) for k in tags
+                  if table_kind(src.owner(k)) == "public"]
+        if re.search(r"\b(contain|contains|contain[s]? any|friendly|compatible|suitable)\b", text):
+            terms = re.split(r"\b(?:contain|friendly|compatible|suitable)\b", text)[-1].split()
+            qualifiers = set(terms) - {"any", "a", "the", "for", "with", "to", "added"}
+            if not any(qualifiers.intersection(label.split()) for label in fields):
+                return None
     # A permission question needs explicit evidence, not just a matching place.
     if re.match(r"^(?:can|may|could) (?:i|we) (?:take|bring|use|wear|carry|record|film)\b", text):
         if not any(tags[k] == "flag" and phrase(text, norm(src.columns[k][1]))
@@ -969,6 +988,22 @@ def local_plan(db, src, tags, messages, labels=None):
             return None
         if previous and previous.mode not in ("record", "policy"):
             old = {f.field: f for f in previous.filters}
+            # A bare new subject can re-use the last single-property lookup.
+            # Keep its measured field, without carrying forward the previous value.
+            if (
+                previous.mode in ("lookup", "catalog") and previous.op == "rows"
+                and previous.order is None and len(filters) == len(old) == 1
+                and filters.keys() == old.keys() and not previous.policy
+            ):
+                key, condition = next(iter(filters.items()))
+                properties = [k for k in previous.fields if tags[k] in
+                              ("flag", "attribute", "state", "date", "hours")]
+                if (tags[key] in ("name", "code", "location")
+                        and len(properties) == 1 and condition.op == "="
+                        and re.fullmatch(r"(?:and|aur|what about|how about)(?: for)? "
+                                         + re.escape(norm(condition.value)), text)):
+                    previous.filters = [condition]
+                    return previous
             if previous.limit == 1 and previous.op == "rows":
                 from answers import catalog_query
 
