@@ -84,6 +84,11 @@ def query(db, src, p):
             and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.value)
         ):
             predicates.append(S("{}::date = %s::date").format(col))
+        elif f.op in ("word", "not_word"):
+            check = S(
+                "lower(%s::text) = ANY(regexp_split_to_array(lower({}::text), '[^[:alnum:]]+'))"
+            ).format(col)
+            predicates.append(check if f.op == "word" else S("NOT ({})").format(check))
         elif f.op == "contains":
             predicates.append(S("strpos(lower({}::text),lower(%s))>0").format(col))
         elif f.op in ("=", "!=") and kind in ("text", "character varying", "character", "citext"):

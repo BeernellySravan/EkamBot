@@ -8,7 +8,7 @@ from decimal import Decimal
 from psycopg import sql
 
 from engine import query
-from language import fields_for, norm, role
+from language import asks_material, asks_timing_comparison, fields_for, norm, role
 from planner import Rule
 
 
@@ -172,7 +172,10 @@ def describe(src, tags, row, p):
         if row.get("$result") is None:
             return None
         group = ", ".join(display(v) for k, v in row.items() if k != "$result" and v is not None)
-        return (group + " — " if group else "") + labels[p.op] + " " + display(row["$result"])
+        result = row["$result"]
+        if p.op == "avg" and tags.get(p.metric) in ("price", "list"):
+            result = round(result, 2)
+        return (group + " — " if group else "") + labels[p.op] + " " + display(result)
     price = get(row, tags, "price")
     full = get(row, tags, "list")
     parts = []
@@ -239,6 +242,69 @@ def catalog_query(db, src, tags, p):
     return query(db, src, active)
 
 
+def timing_answer(src, tags, row, message):
+    """Compare one unambiguous pair of deadlines and actual event dates."""
+    events = {
+        "delivery": r"deliver|received|receipt",
+        "arrival": r"arriv|check_in",
+        "departure": r"depart|check_out",
+        "payment": r"paid|payment|settled",
+        "start": r"start|began",
+        "completion": r"complet|finish",
+        "shipment": r"shipp|dispatch",
+    }
+    requested = {k for k, pattern in events.items() if re.search(pattern, message.lower())}
+    # The record name 'shipment' need not refer to dispatch.
+    planned = []
+    actual = []
+    for k, v in row.items():
+        if tags[k] != "date":
+            continue
+        label = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", src.columns[k][1]).lower()
+        event = next((e for e, p in events.items() if re.search(p, label)), None)
+        if requested and event and event not in requested:
+            continue
+        if re.search(
+            r"promis|expected|planned|estimated|scheduled|deadline|target|(?:^|_)due(?:_|$)|^eta$",
+            label,
+        ):
+            planned.append((event, v))
+        elif re.search(
+            r"actual|delivered|received|arrived|departed|paid|settled|completed|finished|started|shipped|dispatched|checked_in",
+            label,
+        ):
+            actual.append((event, v))
+    if len(planned) != 1 or len(actual) != 1:
+        return None
+    (target, due), (event, done) = planned[0], actual[0]
+    if target and event and target != event:
+        return None
+    if not isinstance(due, date) or not isinstance(done, date):
+        return None
+    if isinstance(due, datetime) and isinstance(done, datetime):
+        if (due.tzinfo is None) != (done.tzinfo is None):
+            return None
+        seconds = abs((done - due).total_seconds())
+        scale, unit = next(
+            (n, u)
+            for n, u in [(86400, "day"), (3600, "hour"), (60, "minute"), (1, "second")]
+            if n == 1 or seconds % n == 0
+        )
+        amount = seconds / scale
+        duration = f"{amount:g} {unit}"
+    else:
+        due = due.date() if isinstance(due, datetime) else due
+        done = done.date() if isinstance(done, datetime) else done
+        amount = abs((done - due).days)
+        duration = f"{amount} day"
+    label = (event or target or "event").capitalize()
+    if done == due:
+        conclusion = "on time"
+    else:
+        conclusion = duration + ("s" if amount != 1 else "") + (" late" if done > due else " early")
+    return f"{label} was {conclusion}. Expected {display(due)}. Actual {display(done)}."
+
+
 def respond(db, src, p, message):
     tags = {k: role(*v) for k, v in src.columns.items()}
     if p.mode == "handoff":
@@ -249,6 +315,12 @@ def respond(db, src, p, message):
         rows = query(db, src, p)
     else:
         rows = catalog_query(db, src, tags, p)
+    if p.mode == "record" and asks_timing_comparison(message):
+        return timing_answer(src, tags, rows[0], message) if len(rows) == 1 else None
+    if asks_material(norm(message)) and (
+        not rows or any(get(row, tags, "material") is None for row in rows)
+    ):
+        return None
     if not rows:
         if p.op != "rows":
             return None

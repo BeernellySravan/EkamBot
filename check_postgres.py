@@ -34,6 +34,15 @@ CREATE TABLE bookings (
     customer_name text, email text
 );
 CREATE TABLE invoices (id int PRIMARY KEY, status text, total numeric);
+CREATE TABLE equipment (
+    id int PRIMARY KEY, label text, item_type text, size text, hue text,
+    composition text, list_price numeric, current_price numeric
+);
+INSERT INTO equipment VALUES
+(1,'Trail Mini','Travel Pack','Compact','Midnight blue','Nylon',160,120),
+(2,'Trail Pro','Travel Pack','Large','Lake green','Canvas',220,200),
+(3,'Refill','Water Bottle','Pack','Blue','Steel',60,54),
+(4,'City','Tote','Large','Blueberry','Cotton',70,63);
 INSERT INTO workshops VALUES
 (1, 'Arbor', 'Sketching', 980, 45, true),
 (2, 'Harbour', 'Sketching', 1200, 90, true),
@@ -51,6 +60,14 @@ INSERT INTO gadgets VALUES
 INSERT INTO clients VALUES (1,'Private Client','555-0100');
 INSERT INTO bookings VALUES ('JB-72','confirmed',1,'Private Client','private@example.invalid');
 INSERT INTO invoices VALUES (72,'paid',875);
+ALTER TABLE bookings ADD COLUMN scheduled_start timestamp;
+ALTER TABLE bookings ADD COLUMN actual_start timestamp;
+INSERT INTO bookings(booking_code,status,scheduled_start,actual_start) VALUES
+('AB-19','complete','2027-03-01 10:00','2027-03-01 10:35'),
+('AB-20','complete','2027-03-01 11:00','2027-03-01 11:00');
+ALTER TABLE invoices ADD COLUMN due_date date;
+ALTER TABLE invoices ADD COLUMN settled_on date;
+INSERT INTO invoices VALUES (73,'paid',975,'2027-03-31','2027-03-29');
 """
 
 # Each tuple holds an independent session, request, required facts and forbidden facts.
@@ -88,6 +105,22 @@ CASES = [
     ("z", "Can you give me a 30% discount on a Leaf tablet?", None, []),
     ("aa", "How many Leaf tablets are left except blue?", [13], [21]),
     ("ab", "How much for three Leaf tablets in red?", [600], [570]),
+    ("ac", "Cheapest travel pack?", ["Trail Mini", 120], ["Refill", "Trail Pro"]),
+    ("ad", "What is the Trail Pro travel pack made of?", ["Canvas"], ["Nylon"]),
+    (
+        "ae",
+        "Discount on the blue travel pack?",
+        ["Midnight blue", 40, "25%"],
+        ["No match", "Refill"],
+    ),
+    ("af", "Which blue totes do you have?", ["No match"], []),
+    ("ag", "Did booking AB-19 start late?", ["35 minutes late"], []),
+    ("ah", "Was booking AB-20 on time?", ["on time"], ["late"]),
+    ("ai", "Status of invoice 73?", ["paid", 975], []),
+    ("ai", "Was it paid early?", ["2 days early"], []),
+    ("aj", "Was booking JB-72 delayed?", None, []),
+    ("ak", "Will tuition for Arbor rise next year?", None, []),
+    ("al", "Will Leaf tablets get cheaper next week?", None, []),
 ]
 
 

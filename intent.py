@@ -103,10 +103,12 @@ def measure_filters(src, tags, filters, text, message, price, unit):
 
 
 def select_operation(src, tags, p, text, price, unit):
-    from language import fields_for, norm
+    from language import fields_for, norm, public_scope
+
+    scope = public_scope(src, [f.field for f in p.filters], text)
 
     def cols(*kinds):
-        return fields_for(src, tags, *kinds)
+        return [k for k in fields_for(src, tags, *kinds) if src.owner(k) in scope]
 
     def aggregate(op, metric=None):
         p.op, p.metric, p.fields, p.order = op, metric, [], None
@@ -116,7 +118,8 @@ def select_operation(src, tags, p, text, price, unit):
             matches = [
                 k
                 for k in src.columns
-                if target in norm(src.columns[k][1]).split()
+                if src.owner(k) in scope
+                and target in norm(src.columns[k][1]).split()
                 and tags[k] not in ("ref", "units", "price")
             ]
             if not matches and target in ("hotel", "branch", "outlet", "store", "site", "property"):

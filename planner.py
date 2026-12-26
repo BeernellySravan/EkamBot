@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class Rule(BaseModel):
     model_config = ConfigDict(extra="forbid")
     field: str
-    op: Literal["=", "contains", "<", ">", ">=", "<=", "!="] = "="
+    op: Literal["=", "contains", "word", "not_word", "<", ">", ">=", "<=", "!="] = "="
     value: str = Field(min_length=1, max_length=180)
 
     @field_validator("value", mode="before")
@@ -86,7 +86,34 @@ For requests for unavailable time estimates, unreleased features or unsupported 
 Never drop a critical condition. No markdown."""
 
 
+def asks_forecast(text):
+    """Recognize speculative changes, while permitting dated schedule lookups."""
+    text = " ".join(text.lower().split())
+    if re.search(r"\b(forecast|predict(?:ion)?|speculate|future price|price prediction)\b", text):
+        return True
+    future = re.search(
+        r"\b(will|going to|likely|expected to|next (?:week|month|year|season)|tomorrow|soon|later|in the future|ag[ae]le|agla|badhega|ghatega)\b",
+        text,
+    )
+    change = re.search(
+        r"\b(fall|drop|decrease|increase|rise|change|go (?:up|down|on sale)|cheaper|more expensive|less expensive|cost less|discounted|sell out|back in stock|restocked|badhega|ghatega)\b",
+        text,
+    )
+    return bool(
+        future
+        and (
+            change
+            or re.search(
+                r"\b(?:what will .* (?:cost|price|fare|rate)|(?:price|fare|rate)s? (?:be |for )?(?:next|tomorrow)|will .* (?:be worth|cost in))\b",
+                text,
+            )
+        )
+    )
+
+
 def restricted(text):
+    if asks_forecast(text):
+        return True
     # Do this before any optional model request. Records can answer a
     # tracking question, never a request for a person's identity or address.
     if re.search(

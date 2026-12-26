@@ -130,13 +130,13 @@ def role(t, c, typ):
         return "location"
     if re.search("opens?|clos|day_off|weekly_off|hours|timing", c):
         return "hours"
-    if re.search("colou?r|shade|finish", c):
+    if re.search("colou?r|shade|finish|^hue$|^tint$", c):
         return "color"
     if re.search("size|dimension|capacity|configuration|memory|_gb$|max_guest", c):
         return "size"
     if re.search("category|type|class|family|kind|section|department|style|cabin|tier|diet", c):
         return "kind"
-    if re.search("material|fabric|composition", c):
+    if re.search("material|fabric|composition|made_of|constructed_from|^textile$", c):
         return "material"
     if re.search(
         r"name|label|title|model|physician|brand|instructor|^doctor$|^item$|^service$|^product$|^dish$|^course$|^artist$",
@@ -240,14 +240,33 @@ def label_columns(src, tags):
         yield k
 
 
+def modifier_text(text, tags, labels):
+    """Give a complete catalog label ownership of its words.
+
+    For example, a 'family room' must not add a 'family' rate filter.
+    A second, independently mentioned 'family' still applies.
+    """
+    phrases = {
+        form
+        for k, values in labels.items()
+        if tags[k] in ("name", "kind")
+        for v in values
+        if " " in (form := norm(v)) and phrase(text, form)
+    }
+    for form in sorted(phrases, key=lambda s: (-len(s), s)):
+        text = re.sub(r"(?<!\w)" + re.escape(form) + r"(?!\w)", " ", text)
+    return " ".join(text.split())
+
+
 def lookups(src, tags, text, labels):
     matches = {}
+    modifiers = modifier_text(text, tags, labels)
     for k, values in labels.items():
         tag = tags[k]
         col = src.columns[k][1]
         if tag == "code" and not re.search(r"\w\d|\d\w", text):
             continue
-        search = text
+        search = modifiers if tag in ("size", "color", "material", "attribute") else text
         if tag == "route" and re.search("origin|destination|departure_from|^from_|^to_", col, re.I):
             pieces = re.split(r"\s+(?:to|se)\s+", text, maxsplit=1)
             origin = re.search("origin|departure_from|^from_", col, re.I)
@@ -263,7 +282,15 @@ def lookups(src, tags, text, labels):
         if not value:
             continue
         raw = [v for v in values if norm(v) == value]
-        if len(raw) == 1:
+        # A simple shade can appear alone in one product family and as
+        # part of a finish in another. Match whole words, not substrings.
+        if (
+            tag == "color"
+            and value.isalpha()
+            and any(phrase(norm(v), value) and norm(v) != value for v in values)
+        ):
+            matches[k] = Rule(field=k, op="word", value=value)
+        elif len(raw) == 1:
             matches[k] = Rule(field=k, value=raw[0])
         else:
             partial = [v for v in values if phrase(norm(v), value)]
@@ -271,6 +298,17 @@ def lookups(src, tags, text, labels):
                 matches[k] = Rule(field=k, value=partial[0])
             elif partial and all(value in v.lower() for v in partial):
                 matches[k] = Rule(field=k, op="contains", value=value)
+    # The same modifier can occur in disconnected catalogues. Only drop
+    # the duplicate when the identified subject already carries that filter.
+    anchors = {k: f for k, f in matches.items() if tags[k] in ("name", "kind", "code")}
+    if anchors:
+        group = public_scope(src, anchors, text)
+        selected = {(tags[k], norm(f.value)) for k, f in matches.items() if src.owner(k) in group}
+        matches = {
+            k: f
+            for k, f in matches.items()
+            if src.owner(k) in group or (tags[k], norm(f.value)) not in selected
+        }
     return matches
 
 
@@ -368,6 +406,26 @@ def requested_feature(src, tags, text):
                 raise ValueError("Unknown or ambiguous feature")
             return found[0]
     return None
+
+
+def asks_material(text):
+    return bool(
+        re.search(
+            r"\b(?:what|which|kya)\b.*\b(?:material|fabric|composition|textile|made (?:of|from)|constructed (?:of|from))\b|"
+            r"\b(?:material|composition|fabric) (?:of|for|kya)\b",
+            text,
+        )
+    )
+
+
+def asks_timing_comparison(text):
+    return bool(
+        re.search(
+            r"\b(late|delayed|delay|on time|early|ahead of schedule|behind schedule|"
+            r"before (?:the )?(?:deadline|promised|scheduled)|after (?:the )?(?:deadline|promised|scheduled))\b",
+            norm(text),
+        )
+    )
 
 
 def record_query(src, tags, ref, topic, text, subject):
@@ -500,10 +558,14 @@ def local_plan(db, src, tags, messages, labels=None):
     refs = re.findall(reference, message.replace("#", " "), re.I)
     if len(refs) > 1:
         return None
-    if (
-        not refs
-        and follow
-        and re.search(r"\b(it|its|that|same|them|those|my order|did i pay|was i charged)\b", text)
+    if not refs and (
+        (
+            follow
+            and re.search(
+                r"\b(it|its|that|same|them|those|my order|did i pay|was i charged)\b", text
+            )
+        )
+        or asks_timing_comparison(text)
     ):
         previous_ref = only_recent_record(messages[:-1], reference)
         if previous_ref:
@@ -514,6 +576,10 @@ def local_plan(db, src, tags, messages, labels=None):
             norm(" ".join(messages)),
         )
         return record_query(src, tags, refs[-1], topic, text, subjects[-1] if subjects else "")
+    if asks_timing_comparison(text) and re.search(
+        r"\b(order|shipment|invoice|booking|reservation|appointment|it)\b", text
+    ):
+        return None
     if re.search(
         r"\b(?:my|track|where is|status of|list all|show all) (?:my )?(?:order|reservation|invoice|booking|shipment)\b",
         text,
@@ -557,9 +623,10 @@ def local_plan(db, src, tags, messages, labels=None):
                 text,
             )
         ]
-        if len(exclusions) != 1 or filters[exclusions[0]].op != "=":
+        if len(exclusions) != 1 or filters[exclusions[0]].op not in ("=", "word"):
             return None
-        filters[exclusions[0]].op = "!="
+        condition = filters[exclusions[0]]
+        condition.op = "!=" if condition.op == "=" else "not_word"
     feature = requested_feature(src, tags, text)
     if re.search(r"\b(?:at|in|near) (?:the )?([a-z]{3,})(?: (?:store|outlet|branch|city))?$", text):
         place = text.split()[-1]
@@ -694,6 +761,16 @@ def local_plan(db, src, tags, messages, labels=None):
             filters = old
     scope = public_scope(src, filters, text)
     prices, units = cols("price") or cols("list"), cols("units")
+    if asks_material(text) and not topic:
+        material = cols("material")
+        if not material or not any(tags[k] in ("name", "code", "kind") for k in filters):
+            return None
+        if not re.search(r"\b(price|cost|how much|stock|cheapest|most expensive)\b", text):
+            return Plan(
+                mode="catalog",
+                fields=cols("name", "kind") + material,
+                filters=list(filters.values()),
+            )
     if len(prices) > 1:
         sale = [
             k for k in prices if re.search("sale|selling|retail|current|final|discounted", k, re.I)
