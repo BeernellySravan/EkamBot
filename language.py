@@ -342,6 +342,18 @@ def lookups(src, tags, text, labels):
                 matches[k] = Rule(field=k, value=partial[0])
             elif partial and all(value in v.lower() for v in partial):
                 matches[k] = Rule(field=k, op="contains", value=value)
+    # A spelling correction inside a compound name must not also create a
+    # second, fuzzy qualifier. Keep any independently supplied exact qualifier.
+    compounds = [
+        norm(rule.value)
+        for k, rule in matches.items()
+        if tags[k] in ("name", "kind") and " " in norm(rule.value)
+    ]
+    for k in list(matches):
+        if tags[k] in ("size", "color", "material", "attribute"):
+            value = norm(matches[k].value)
+            if not phrase(modifiers, value) and any(phrase(c, value) for c in compounds):
+                del matches[k]
     # The same modifier can occur in disconnected catalogues. Only drop
     # the duplicate when the identified subject already carries that filter.
     anchors = {k: f for k, f in matches.items() if tags[k] in ("name", "kind", "code")}
@@ -801,6 +813,22 @@ def local_plan(db, src, tags, messages, labels=None):
     if labels is None:
         labels = label_values(db, src, list(label_columns(src, tags)), " ".join(messages))
     filters = lookups(src, tags, text, labels)
+    if "safe for" in text:
+        # Only report an explicit catalog flag for the requested audience.
+        # A price, general compatibility flag or description cannot establish safety.
+        audience = re.search(r"safe for (?:a |an |the )?(\w+)$", text)
+        names = [k for k in filters if tags[k] == "name"]
+        flags = [
+            k
+            for k in cols("flag")
+            if audience
+            and table_kind(src.owner(k)) == "public"
+            and norm(column_words(src.columns[k][1])).removeprefix("is ")
+            in (f"{audience[1]} safe", f"safe for {audience[1]}")
+        ]
+        if len(flags) != 1 or len(names) != 1 or src.owner(flags[0]) != src.owner(names[0]):
+            return None
+        return Plan(mode="catalog", fields=names + flags, filters=list(filters.values()))
     if filters and not topic:
         # Some questions need facts that a price or product label cannot establish.
         # Match the requested property against accessible fields before fallback.

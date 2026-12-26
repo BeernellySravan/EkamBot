@@ -117,7 +117,7 @@ def restricted(text):
     if re.search(
         r"\b(?:place|put|make) (?:a |an )?hold\b|\b(?:can you|please|could you) hold\b|"
         r"\b(?:free sample|sample .* for free|pregnan(?:t|cy)|breastfeeding|"
-        r"medical advice|safe (?:to take|to drink|to eat|for))\b",
+        r"medical advice|safe (?:to take|to drink|to eat))\b",
         text,
         re.I,
     ):
