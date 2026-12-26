@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from answers import respond
+from schema_match import compare_prices
 from database import discover, reading
 from language import local_plan, needs_context, role
 from planner import plan_question, restricted, validate
@@ -94,6 +95,14 @@ async def connect(body: Connect):
 def answer_locally(src, messages, proposed=None):
     with reading(src.config) as db:
         tags = {k: role(*v) for k, v in src.columns.items()}
+
+        comparison = re.fullmatch(
+            r"how much (more|less) (?:is|does) (.+?) (?:cost )?than (.+?)[?.!]*",
+            messages[-1].strip(),
+            re.I,
+        )
+        if comparison:
+            return compare_prices(db, src, tags, comparison)
         plan = proposed or local_plan(db, src, tags, messages)
         if not plan or plan.mode == "handoff":
             return None

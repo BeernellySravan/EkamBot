@@ -660,7 +660,29 @@ def local_plan(db, src, tags, messages, labels=None):
     message = messages[-1]
     text = norm(message)
     text = re.sub(r"\bkis din band\b", "closed day", text)
+    # A stored add-on price takes precedence over the general policy topic.
+    extra_terms = {
+        norm(column_words(src.columns[k][1])).split()[0]
+        for k in fields_for(src, tags, "price")
+        if re.match(
+            r"(installation|setup|activation|registration|joining|delivery|shipping|service)_(fee|charge|cost)",
+            column_words(src.columns[k][1]),
+        )
+    }
+    omitted = {
+        term
+        for term in extra_terms
+        if re.search(r"\b(?:excluding|without) (?:the )?" + term + r"\b", text)
+    }
+    for term in omitted:
+        text = re.sub(
+            r"\b(?:excluding|without) (?:the )?" + term + r"(?: fee| charge| cost)?\b", "", text
+        ).strip()
     topic = policy_topic(text)
+    if any(phrase(text, term) for term in extra_terms) and re.search(
+        r"\b(free|fee|cost|charge|how much)\b", text
+    ):
+        topic = ""
     follow = is_follow_up(text)
     if len(messages) == 1 and needs_context(message):
         return None
@@ -720,6 +742,38 @@ def local_plan(db, src, tags, messages, labels=None):
     if labels is None:
         labels = label_values(db, src, list(label_columns(src, tags)), " ".join(messages))
     filters = lookups(src, tags, text, labels)
+    # Do not answer a benefit or inclusion question with unrelated catalog prices.
+    if not topic and re.search(
+        r"\b(included|include|come with|does .* have|do you offer|pick up|pickup|fine|penalty)\b",
+        text,
+    ):
+        public = [k for k in src.columns if table_kind(src.owner(k)) == "public"]
+        words = set(text.split())
+        if re.search(r"\b(pick up|pickup)\b", text) and not any(
+            re.search("pick_?up", k, re.I) for k in public
+        ):
+            return None
+        if re.search(r"\b(fine|penalty)\b", text) and not any(
+            re.search(r"fine|penalty|late_fee", k, re.I) for k in public
+        ):
+            return None
+        if re.search(r"\b(included|include|come with|does .* have)\b", text) and not re.search(
+            r"\b(how many|how much|what|which|when|where|show|list|tell|number|stock|available)\b",
+            text,
+        ):
+            for f in filters.values():
+                words -= set(tokens(f.value))
+            words -= set(
+                "is are do doe does a an the in it my me from your with at have come include included on of to for".split()
+            )
+            evidence = {
+                w
+                for k in public
+                if tags[k] in ("flag", "attribute", "warranty", "material")
+                for w in tokens(column_words(src.columns[k][1]))
+            }
+            if words and not words & evidence:
+                return None
     if unknown_description(text, tags, filters):
         return None
     if re.search(r"\b(without|except|excluding|not in)\b", text):
@@ -893,7 +947,7 @@ def local_plan(db, src, tags, messages, labels=None):
         k
         for k in cols("price", "attribute")
         if re.fullmatch(
-            r"(?:(?:delivery|shipping|service)_(?:fee|charge)|(?:security_)?deposit)",
+            r"(?:(?:installation|setup|activation|registration|joining|delivery|shipping|service)_(?:fee|charge|cost)|(?:security_)?deposit)",
             column_words(src.columns[k][1]),
         )
     ]
@@ -918,10 +972,19 @@ def local_plan(db, src, tags, messages, labels=None):
             )
             plan._charges = (base[0], requested[0])
             return select_operation(src, tags, plan, text, base[0], None)
-        if re.search(r"\b(delivery|shipping|service fee)\b", text) and not topic:
+        if not topic and any(phrase(text, term) for term in extra_terms):
             fees = [k for k in extras if norm(src.columns[k][1]).split()[0] in text.split()]
-            if len(fees) == 1 and filters:
-                feature = fees[0]
+            if len(fees) == 1:
+                fee = fees[0]
+                if re.search(r"\b(free|no|zero)\b", text):
+                    filters[fee] = Rule(field=fee, value="0")
+                    return Plan(
+                        mode="catalog",
+                        fields=cols("name", "kind") + [fee],
+                        filters=list(filters.values()),
+                    )
+                if filters:
+                    feature = fee
     for k in prices:
         if phrase(text, "no " + norm(src.columns[k][1])):
             filters[k] = Rule(field=k, value="0")

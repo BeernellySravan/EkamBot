@@ -15,7 +15,7 @@ energy storage battery mileage fuel engine seat difficulty elevation altitude
 temperature humidity pressure distance rating level runtime intensity skill""".split()
 )
 PRIVATE = re.compile(
-    r"internal|admin|customer|member|staff|employee|user|private|supplier|vendor|access|security|account|owner|birth|audit|note|risk|profit|margin|personal|secret|token|credential|contact|phone|email|address|tenant|salary|cost_price|wholesale",
+    r"internal|admin|customer|member(?!ship)|staff|employee|user|private|supplier|vendor|access|security|account|owner|birth|audit|note|risk|profit|margin|personal|secret|token|credential|contact|phone|email|address|tenant|salary|cost_price|wholesale",
     re.I,
 )
 ALIASES = {
@@ -56,10 +56,10 @@ def resolve(src, tags, scope, filters, text):
         return (
             same
             or [k for k in keys if tags[k] == "code" and src.owner(k) == src.owner(field)]
-            or [k for k in filters if tags[k] == "name"]
+            or [k for k in filters if tags[k] in ("name", "location", "code")]
         )
 
-    # A class noun identifies rows, not one fragment of a product name.
+    # Resolve a requested entity independently of filters on related tables.
     subjects = [
         k
         for k in names
@@ -147,7 +147,7 @@ def resolve(src, tags, scope, filters, text):
                 terms
                 and terms <= wanted
                 and filters
-                and not re.search(r"\b(which|list|show|only|without|with)\b", text)
+                and not re.search(r"\b(which|list|show|only|without)\b", text)
             ):
                 scores[k] = len(terms) + 1
         elif tags[k] in ("attribute", "date", "size", "name", "kind", "hours") and overlap & PUBLIC:
@@ -229,3 +229,41 @@ def resolve(src, tags, scope, filters, text):
     ):
         return row(ids + [key])
     return None
+
+
+def compare_prices(db, src, tags, match):
+    """Compare only two uniquely resolved catalog items with the same price column."""
+    from decimal import Decimal
+    from answers import catalog_query, display
+    from language import local_plan
+    from planner import validate
+
+    results = []
+    for item in match.group(2, 3):
+        question = "What is the price of " + item
+        plan = local_plan(db, src, tags, [question])
+        if (
+            not plan
+            or plan.mode != "catalog"
+            or plan.op != "rows"
+            or plan.policy
+            or plan.order is None
+            or plan.limit == 1
+        ):
+            return None
+        if not any(tags[f.field] in ("name", "code") for f in plan.filters):
+            return None
+        validate(src, plan, question, [])
+        rows = catalog_query(db, src, tags, plan)
+        if len(rows) != 1 or rows[0].get(plan.order) is None:
+            return None
+        results.append((plan.order, Decimal(str(rows[0][plan.order]))))
+    (key, a), (other, b) = results
+    if key != other:
+        return None
+    relation = "more" if a > b else "less"
+    return (
+        f"{display(a)} vs {display(b)}. The first costs {display(abs(a - b))} {relation}."
+        if a != b
+        else f"Both cost {display(a)}."
+    )
