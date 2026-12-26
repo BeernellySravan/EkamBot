@@ -22,6 +22,8 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8010 --no-access-log
 
 See [local setup](SETUP.md) for database import, practice replay and the separate demo page. Once configured, run `python run_demo.py` and open [the demo](http://127.0.0.1:8011/).
 
+The local demo's **Chat History** lets you search, resume or delete practice conversations in the current browser tab.
+
 ## Deploy
 
 Build the Dockerfile from this directory. Use one always-on process behind public HTTPS with outbound PostgreSQL access. Keep request logging off. Leave local settings and Gemini disabled for the default configuration. A restart invalidates source IDs.

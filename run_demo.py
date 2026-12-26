@@ -90,11 +90,21 @@ async def verify(pack):
     async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
         page = await client.get(UI)
         assert page.status_code == 200 and 'id="question"' in page.text
+        assert 'id="history"' in page.text and "__DEMO_RUN__" not in page.text
         assert os.environ["PRACTICE_URL"] not in page.text
+        for asset in ("/demo.js", "/demo.css"):
+            assert (await client.get(UI + asset)).status_code == 200
+            assert (await client.get(API + asset)).status_code == 404
         assert (await client.get(API + "/docs")).status_code == 404
         assert (await client.get(API + "/")).status_code == 404
         bad = await client.post(UI + "/ask", json={"session_id": "local", "message": "Hello"})
         assert bad.status_code == 403
+        stale = await client.post(
+            UI + "/ask",
+            json={"session_id": "local", "message": "Hello"},
+            headers={"Origin": UI, "X-Demo-Run": "previous-run"},
+        )
+        assert stale.status_code == 409
         good = await client.post(
             UI + "/ask",
             json={"session_id": "local", "message": "How many are left?"},

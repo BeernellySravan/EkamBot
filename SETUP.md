@@ -10,6 +10,12 @@ Open the repository in a PowerShell terminal. If the local environment and pract
 
 Open [the practice chat](http://127.0.0.1:8011). The local API listens on port 8010. Only the demo has a web page. Use **New chat** to start a separate conversation. Press Ctrl+C in the terminal to shut down both servers. The launcher also stops a dedicated practice cluster if it started one. It leaves existing PostgreSQL services running.
 
+## Chat History
+
+Ask a question, choose **New chat**, then select the first conversation under **Chat History** to ask a follow-up. On a phone, tap **Chat History** to open the list. Search covers both questions and replies. The trash icon deletes one conversation. **Clear history** removes all conversations from this tab.
+
+The demo uses browser session storage for up to 40 chats with the latest 120 messages each. Refreshing the tab keeps them. Closing it normally clears them. Conversations become read-only after an hour of inactivity or a demo restart. History starts with the first message sent using this version. These transcripts stay out of PostgreSQL and the public API has no history route.
+
 ## Fresh installation
 
 Use Python 3.11 and PostgreSQL. Keep the organizer's ZIP outside this repository. Run these commands from a fresh clone.
