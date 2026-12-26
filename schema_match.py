@@ -101,6 +101,24 @@ def explicit_measure(src, tags, text, message):
                   "minimum": "min", "maximum": "max"}[total[1]]
             return Plan(mode="lookup", op=op, metric=key)
 
+    capacity = re.fullmatch(
+        r"(which|list|show|how many) (.+?) (?:can )?(?:seat|hold|accommodate|fit) "
+        r"(at least|at most|more than|less than|up to)? ?(\d+)(?: people| person| guest)?", text
+    )
+    if capacity and (target := table(capacity[2])):
+        keys = [k for k, (t, c, typ) in src.columns.items()
+                if t == target and typ in NUMERIC and not PRIVATE.search(k)
+                and norm(column_words(c)) in ("capacity", "seating capacity", "max guest", "seat")]
+        if len(keys) == 1:
+            key = keys[0]
+            op = {"at most": "<=", "up to": "<=", "more than": ">", "less than": "<"}.get(capacity[3], ">=")
+            rule = Rule(field=key, op=op, value=capacity[4])
+            if capacity[1] == "how many":
+                return Plan(mode="lookup", op="count", table=target, filters=[rule])
+            names = [k for k in tags if src.owner(k) == target and tags[k] == "name" and not PRIVATE.search(k)]
+            if names:
+                return Plan(mode="catalog", fields=names + [key], filters=[rule])
+
     # Match the original number so normalizing punctuation cannot turn 2.5 into 25.
     comparison = re.fullmatch(
         r"(how many|count|number of|which|list|show) (?:the )?(.+?) (?:have|has|with|where) "
@@ -166,6 +184,66 @@ def resolve(src, tags, scope, filters, text):
             if s not in {"name", "title", "label"}
         )
     ]
+    # A referenced table can supply a label even when the label column
+    # doesn't repeat the table's name. The join compiler verifies the path.
+    def identity(table):
+        candidates = [k for k in keys if src.owner(k) == table and
+                      tags[k] in ("name", "location")]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def subject_table(noun):
+        targets = [t for t in scope if norm(column_words(src.tables[t][1])) == noun]
+        return targets[0] if len(targets) == 1 else None
+
+    if len(filters) == 1 and re.match(r"^(?:which|what) ", text):
+        link = re.fullmatch(r"(?:which|what) (.+?) (?:is|does) (.+?) (?:at|in|from|belong to)", text)
+        if link and norm(rules[0].value) == link[2]:
+            target = identity(subject_table(link[1]))
+            if target and src.owner(target) != src.owner(rules[0].field):
+                return row([rules[0].field, target])
+
+    if re.search(r"\b(where|located|region|province|district)\b", text) and len(filters) == 1:
+        anchor = rules[0].field
+        areas = [k for k in keys if src.owner(k) == src.owner(anchor)
+                 and labels[k] in {"region", "province", "county", "district", "city"}]
+        if areas and tags[anchor] in ("name", "location") and any(
+            tags[k] == "attribute" for k in areas
+        ) and not re.search(r"\b(price|stock|cheapest|fee|rent|under|above)\b", text):
+            return row([anchor] + areas)
+
+    # Distinguish available as a recorded status from an integer quantity.
+    states = [k for k in filters if tags[k] == "state" and norm(filters[k].value) == "available"]
+    if len(states) == 1 and not re.search(r"\b(cheapest|most|least|youngest|oldest|price|fee|under|over)\b", text):
+        table = src.owner(states[0])
+        group = re.search(r"\b(?:at each|per|by|for each) (.+)$", text)
+        if group and re.match(r"^(how many|count|number of) ", text):
+            label = identity(subject_table(group[1]))
+            if label:
+                return Plan(mode="lookup", op="count", table=table, fields=[label], filters=rules)
+        if re.match(r"^(which|list|show) ", text) and identity(table):
+            return row([identity(table)])
+
+    # A property can constrain a list even without a named item.
+    if len(subjects) == 1 and re.match(r"^(which|list|show) ", text):
+        label = subjects[0]
+        for k in keys:
+            if tags[k] != "flag" or src.owner(k) != src.owner(label):
+                continue
+            attribute = re.sub(r"^(?:is|has|can|accept) ", "", labels[k])
+            if re.fullmatch(r"(?:which|list|show) (?:all )?" + re.escape(norm(src.owner(k)))
+                            + r" (?:are |have |with )?(not )?" + re.escape(attribute), text):
+                rules.append(Rule(field=k, value="false" if " not " in text else "true"))
+                return row([label])
+
+    # Numeric rates can be quoted per unit. Rank the requested rate itself.
+    rates = [k for k in keys if tags[k] == "price" and " per " in labels[k]
+             and phrase(text, labels[k])]
+    if len(rates) == 1 and re.search(r"\b(highest|lowest|largest|smallest)\b", text):
+        rate = rates[0]
+        if identities(rate):
+            return row(identities(rate) + [rate], order=rate, limit=1,
+                       descending=bool(re.search(r"\b(highest|largest)\b", text)))
+
     # A list filtered solely by a local category needs no joins to prices
     # or inventory. Joining those could omit unscheduled or unstocked entries.
     if len(subjects) == 1 and len(filters) == 1:

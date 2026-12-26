@@ -898,7 +898,26 @@ def local_plan(db, src, tags, messages, labels=None):
         condition = filters[exclusions[0]]
         condition.op = "!=" if condition.op == "=" else "not_word"
     scope = public_scope(src, filters, text)
-    from schema_match import resolve
+    from schema_match import resolve, PRIVATE
+
+    # Handle paired calendar and clock constraints together so neither can be lost.
+    when = date_value(message)
+    clock = re.search(r"\b(\d{1,2})(?::([0-5]\d))?\s*(am|pm)\b", message, re.I)
+    if when and clock:
+        times = [k for k in cols("hours") if src.columns[k][2].startswith("time ")
+                 and not PRIVATE.search(k)]
+        dates = [k for k in cols("date") if times and src.owner(k) == src.owner(times[0])]
+        names = [k for k in cols("name") if not PRIVATE.search(k)
+                 and (phrase(text, norm(src.owner(k))) or
+                      phrase(text, norm(column_words(src.columns[k][1])).removesuffix(" name")))]
+        if not 1 <= int(clock[1]) <= 12 or len(times) != 1 or len(dates) != 1 or len(names) != 1:
+            return None
+        hour = int(clock[1]) % 12 + 12 * (clock[3].lower() == "pm")
+        filters[times[0]] = Rule(field=times[0], value=f"{hour:02}:{clock[2] or '00'}")
+        filters[dates[0]] = Rule(field=dates[0], value=when)
+        if re.match(r"^(which|list|show) ", text):
+            return Plan(mode="catalog", fields=names + times, filters=list(filters.values()))
+        return None
 
     if not topic and not date_value(message) and not (follow and len(messages) > 1):
         resolved = resolve(src, tags, scope, filters, text)
@@ -910,8 +929,10 @@ def local_plan(db, src, tags, messages, labels=None):
         text,
     ):
         place = text.split()[-1]
+        table_noun = any(phrase(text, "in " + norm(t)) for t in scope if norm(t).endswith(place))
         if (
-            not any(tags[k] in ("city", "location", "route") for k in filters)
+            not table_noun
+            and not any(tags[k] in ("city", "location", "route") for k in filters)
             and not any(phrase(norm(f.value), place) for f in filters.values())
             and not re.search(
                 r"\b(stock|hand|total|all|each|both|every|advance|general|it|there|particular|english|hindi|detail|cash|one|person|online|other|same|today|tomorrow|capacity|bulk|available)$",
@@ -980,6 +1001,10 @@ def local_plan(db, src, tags, messages, labels=None):
             text,
         )
     )
+    wants_available = bool(re.search(r"\b(?:can i|can we) (?:rent|hire|buy|borrow|collect)\b", text)
+                           and re.match(r"^(?:which|what|where) ", text))
+    if wants_available:
+        stock = True
     if re.search("listed|even if sold out|any date", text):
         stock = False
     if follow and len(messages) > 1:
@@ -1223,6 +1248,8 @@ def local_plan(db, src, tags, messages, labels=None):
     rules = measure_filters(src, tags, filters, text, message, price, unit)
     if rules is None:
         return None
+    if wants_available and unit:
+        rules.append(Rule(field=unit, op=">", value="0"))
     if not rules and not topic and re.search(r"\b(price|rate|cost|how much|fare|kitna)\b", text):
         # An unmatched item name is not a request to list the whole catalogue.
         if not re.search(r"\b(all|average|list|lowest|highest|cheapest|most expensive)\b", text):
