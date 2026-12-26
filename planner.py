@@ -130,7 +130,7 @@ def restricted(text):
         return True
     return bool(
         re.search(
-            r"\b(enroll? me|reserve |block my |refund(?:s|ed|ing)?|money back|charged twice|charged me twice|chargeback|dispute|double charged|"
+            r"\b(upgrade my |downgrade my |book me |who (?:borrowed|rented|purchased|ordered)|enroll? me|reserve |block my |refund(?:s|ed|ing)?|money back|charged twice|charged me twice|chargeback|dispute|double charged|"
             r"another customer|neighbou?r|(?:my|a) (?:friend|colleague|brother|sister).s|customer list|"
             r"(?:give|offer|apply|get) (?:me )?(?:a )?(?:\d+\s*% |extra )?discount|"
             r"(?:someone|somebody) else|other (?:customer|patient|user|guest)s?|"

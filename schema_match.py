@@ -1,0 +1,231 @@
+"""Resolve requested public facts against discovered columns, before default catalog output."""
+
+import re
+from planner import Plan, Rule
+
+# Shared vocabulary for customer-facing measurements. Never expose arbitrary fields
+# just because a customer guesses their column name.
+PUBLIC = set(
+    """author artist publisher director composer genre language edition format
+page year publication published release duration turnaround interval frequency
+sunlight watering rating age speed bandwidth data limit allowance capacity range
+height length depth width resolution voltage power weight volume distance
+material color colour size warranty coverage origin destination expiry validity
+energy storage battery mileage fuel engine seat difficulty elevation altitude
+temperature humidity pressure distance rating level runtime intensity skill""".split()
+)
+PRIVATE = re.compile(
+    r"internal|admin|customer|member|staff|employee|user|private|supplier|vendor|access|security|account|owner|birth|audit|note|risk|profit|margin|personal|secret|token|credential|contact|phone|email|address|tenant|salary|cost_price|wholesale",
+    re.I,
+)
+ALIASES = {
+    "wrote": "author",
+    "written": "author",
+    "writer": "author",
+    "published": "publication",
+    "released": "release",
+    "water": "watering",
+    "runtime": "duration",
+    "long": "duration",
+    "often": "interval",
+    "lengthy": "duration",
+    "recently": "recent",
+}
+NUMERIC = {"integer", "smallint", "bigint", "numeric", "real", "double precision"}
+RANK = re.compile(
+    r"\b(shortest|longest|fastest|slowest|most recent|latest|newest|earliest|oldest|highest|lowest|largest|smallest|fewest|most)\b"
+)
+
+
+def resolve(src, tags, scope, filters, text):
+    from language import norm, column_words, phrase
+
+    def words(s):
+        return {ALIASES.get(w, w) for w in norm(s).split()}
+
+    keys = [k for k in tags if src.owner(k) in scope and not PRIVATE.search(k)]
+    labels = {k: norm(column_words(src.columns[k][1])) for k in keys}
+    names = [k for k in keys if tags[k] == "name"]
+    rules = list(filters.values())
+
+    def row(fields, **kwargs):
+        return Plan(mode="catalog", fields=list(dict.fromkeys(fields)), filters=rules, **kwargs)
+
+    def identities(field):
+        same = [k for k in names if src.owner(k) == src.owner(field)]
+        return (
+            same
+            or [k for k in keys if tags[k] == "code" and src.owner(k) == src.owner(field)]
+            or [k for k in filters if tags[k] == "name"]
+        )
+
+    # A class noun identifies rows, not one fragment of a product name.
+    subjects = [
+        k
+        for k in names
+        if any(
+            phrase(text, s)
+            for s in (norm(src.owner(k)), re.sub(r" name$", "", labels[k]))
+            if s not in {"name", "title", "label"}
+        )
+    ]
+    distinct = re.search(r"\b(?:different|distinct|unique)\s+(\w+)", text)
+    if distinct and re.search(r"\b(how many|count|number of)\b", text):
+        targets = [
+            k
+            for k in keys
+            if labels[k] == distinct[1] and distinct[1] in PUBLIC and tags[k] == "attribute"
+        ]
+        if (
+            not targets
+            and len(subjects) == 1
+            and distinct[1] in words(labels[subjects[0]] + " " + src.owner(subjects[0]))
+        ):
+            targets = subjects
+        if len(targets) == 1:
+            return Plan(mode="catalog", op="distinct_count", metric=targets[0], filters=rules)
+    if (
+        len(subjects) == 1
+        and filters
+        and all(tags[k] in ("city", "location") for k in filters)
+        and re.match(r"^(which|list|show)\b", text)
+        and not re.search(
+            r"\b(price|rate|fee|under|over|below|above|cheapest|expensive|stock|available|most|least|highest|lowest|start|date|time)\b",
+            text,
+        )
+    ):
+        return row(subjects)
+
+    # Rank stock and show the corresponding location rather than returning every site.
+    stock = [k for k in keys if tags[k] == "units"]
+    places = [k for k in keys if tags[k] == "location"]
+    if (
+        len(stock) == len(places) == 1
+        and filters
+        and re.search(r"\b(most|fewest|least|highest|lowest)\b", text)
+        and re.search(r"\b(stock|available|left|remaining)\b", text)
+        and re.search(r"\b(branch|store|outlet|location|site|venue)\b", text)
+    ):
+        return row(
+            places + stock,
+            order=stock[0],
+            descending=bool(re.search("most|highest", text)),
+            limit=1,
+        )
+
+    wanted = words(text)
+    # Do not use the customer's item name as evidence for a feature.
+    for k, f in filters.items():
+        if tags[k] in ("name", "location", "code", "kind"):
+            wanted -= words(f.value)
+    rank = RANK.search(text)
+    if rank and rank[1] in ("shortest", "longest", "fastest", "slowest"):
+        wanted.update(("duration", "turnaround", "length", "speed"))
+    if rank and rank[1] in ("most recent", "latest", "newest", "earliest", "oldest"):
+        wanted.update(("publication", "release", "year"))
+    if "duration" in wanted and "long" in text.split():
+        wanted.add("turnaround")
+    scores = {}
+    for k, label in labels.items():
+        field = words(label)
+        overlap = field & wanted
+        if tags[k] == "flag":
+            terms = field - {
+                "is",
+                "has",
+                "can",
+                "include",
+                "included",
+                "available",
+                "allowed",
+                "enabled",
+                "free",
+                "with",
+                "offer",
+            }
+            if (
+                terms
+                and terms <= wanted
+                and filters
+                and not re.search(r"\b(which|list|show|only|without|with)\b", text)
+            ):
+                scores[k] = len(terms) + 1
+        elif tags[k] in ("attribute", "date", "size", "name", "kind", "hours") and overlap & PUBLIC:
+            if (
+                tags[k] == "name"
+                and label.endswith(" name")
+                and not field & {"author", "director", "artist"}
+            ):
+                continue
+            if overlap <= {
+                "size",
+                "year",
+                "language",
+                "level",
+                "material",
+                "origin",
+                "destination",
+                "color",
+                "colour",
+                "capacity",
+                "storage",
+            } and not (
+                field & {"publication", "release"}
+                or label in ("language", "publication year", "release year")
+            ):
+                continue
+            if "duration" in field and "duration" in wanted and "how long" in text:
+                continue  # existing duration resolver also handles time unit aliases
+            scores[k] = len(overlap) + int(phrase(text, label))
+    if not scores:
+        return None
+    best = [k for k in scores if scores[k] == max(scores.values())]
+    if len(best) != 1:
+        raise ValueError("Ambiguous specification")
+    key = best[0]
+    if key in filters:
+        return None
+    ids = identities(key)
+    numeric = src.columns[key][2] in NUMERIC
+    if numeric:
+        threshold = re.search(
+            r"\b(more than|less than|above|below|under|over|at least|at most) (\d+) (\w+)", text
+        )
+        if threshold and threshold[3] in words(labels[key]):
+            op = {
+                "at least": ">=",
+                "at most": "<=",
+                "more than": ">",
+                "above": ">",
+                "over": ">",
+            }.get(threshold[1], "<")
+            rules.append(Rule(field=key, op=op, value=threshold[2]))
+            return row(ids + [key])
+        if re.search(r"\b(average|mean|avg)\b", text):
+            return Plan(mode="catalog", op="avg", metric=key, filters=rules)
+    if (
+        rank
+        and ids
+        and (numeric or tags[key] == "date")
+        and not re.search(r"\b(most expensive|highest price|lowest price)\b", text)
+    ):
+        desc = rank[1] in (
+            "highest",
+            "largest",
+            "longest",
+            "most",
+            "most recent",
+            "latest",
+            "newest",
+            "slowest",
+        )
+        if "speed" in words(labels[key]) and rank[1] in ("fastest", "slowest"):
+            desc = not desc
+        return row(ids + [key], order=key, descending=desc, limit=1)
+    if (
+        filters
+        and re.search(r"\b(what|which|who|how|does|is|can|tell|do|when)\b", text)
+        and not re.search(r"\b(cheapest|price|cost|stock|under|over|fee|fare|average)\b", text)
+    ):
+        return row(ids + [key])
+    return None

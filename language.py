@@ -298,6 +298,12 @@ def lookups(src, tags, text, labels):
         if not value:
             continue
         raw = [v for v in values if norm(v) == value]
+        if (
+            tag == "name"
+            and not raw
+            and value in (norm(src.owner(k)), norm(col).removesuffix(" name"))
+        ):
+            continue
         # A simple shade can appear alone in one product family and as
         # part of a finish in another. Match whole words, not substrings.
         if (
@@ -733,6 +739,12 @@ def local_plan(db, src, tags, messages, labels=None):
         condition = filters[exclusions[0]]
         condition.op = "!=" if condition.op == "=" else "not_word"
     scope = public_scope(src, filters, text)
+    from schema_match import resolve
+
+    if not topic and not date_value(message) and not (follow and len(messages) > 1):
+        resolved = resolve(src, tags, scope, filters, text)
+        if resolved:
+            return resolved
     feature = requested_feature(src, tags, text, scope)
     if re.search(
         r"\b(?:at|in|near) (?:the )?([a-z]{3,})(?: (?:store|outlet|branch|city))?$",
@@ -969,8 +981,16 @@ def local_plan(db, src, tags, messages, labels=None):
         and re.search(r"\b(cheapest|most expensive|lowest price|highest price)\b", text)
         and phrase(text, norm(src.owner(prices[0])))
     )
-    commercial = ranked_item or bool(
-        kinds & {"name", "kind", "color", "size", "material", "code", "attribute", "state", "route"}
+    price_filter = len(prices) == 1 and re.search(
+        r"\b(under|below|above|less than|more than|at most|at least|over) \d+", text
+    )
+    commercial = (
+        ranked_item
+        or bool(price_filter)
+        or bool(
+            kinds
+            & {"name", "kind", "color", "size", "material", "code", "attribute", "state", "route"}
+        )
     )
     if (
         not commercial
