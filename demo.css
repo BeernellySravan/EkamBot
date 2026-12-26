@@ -94,3 +94,10 @@ dialog form{justify-content:flex-end;margin-top:20px}
   main{padding:6px 0}
   #form{margin:4px 3% 8px}
 }
+
+.scope{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:12px 4%;background:#f7faf8;border-bottom:1px solid var(--line);color:var(--muted);font-size:13px}
+.scope label{font-weight:650;color:var(--deep)}
+.scope select{min-width:0;max-width:100%;padding:8px 12px;border:1px solid #b3ccc0;border-radius:9px;color:var(--ink);font:inherit;font-weight:600;background:white;cursor:pointer}
+.scope select:focus-visible{outline:2px solid var(--deep);outline-offset:2px}
+.columns{color:var(--muted);font-size:14px;overflow-wrap:anywhere;margin:0 0 16px}
+@media(max-width:540px){.scope{padding:8px 4%;gap:5px 9px}.scope select{flex:1}.scope span{width:100%;font-size:12px}.source{max-width:46%;overflow-wrap:anywhere}}

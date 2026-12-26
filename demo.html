@@ -16,7 +16,7 @@
 <main>
   <header>
     <div class="brand"><span class="mark"><svg viewBox="0 0 26 26" aria-hidden="true"><path d="M4 20V8Q4 4 9 4H17Q22 4 22 9V13Q22 18 17 18H10L4 22Z"/><path stroke="#ffcc66" stroke-width="3.6" d="M10 11h.1M16 11h.1"/></svg></span>QueryMind</div>
-    <div class="source">PostgreSQL <span>· Practice database</span></div>
+    <div class="source"><span>PostgreSQL · </span>__DATABASE__</div>
   </header>
   <div class="workspace">
     <aside id="history" aria-label="Chat History">
@@ -39,6 +39,11 @@
         <h1>Customer support</h1>
         <button id="toggle" class="mobile" aria-controls="history" aria-expanded="false"><svg aria-hidden="true"><use href="#past-icon"/></svg>Chat History</button>
         <button id="reset"><span aria-hidden="true">+</span> New chat</button>
+      </div>
+      <div class="scope">
+        <label for="table">Ask about</label>
+        <select id="table" aria-describedby="scopeHint"><option value="">All tables</option>__TABLES__</select>
+        <span id="scopeHint">Changing tables starts a new chat.</span>
       </div>
       <div id="chat" role="log" aria-live="polite" aria-label="Messages"></div>
       <p id="archived" hidden>This conversation is read-only. Start a new chat to ask another question.</p>

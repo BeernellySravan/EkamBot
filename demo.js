@@ -7,7 +7,13 @@ const chat = byId('chat')
 const search = byId('search')
 const input = byId('question')
 const form = byId('form')
+const table = byId('table')
 const dialog = byId('confirm')
+if (table.textContent.includes('__TABLES__')) {
+  table.disabled = true
+  byId('scopeHint').textContent = 'Restart run_demo.py and refresh to enable table selection.'
+  document.querySelector('.source').textContent = 'PostgreSQL'
+}
 const pending = new Set()
 const drafts = new Map()
 const limit = 40
@@ -15,8 +21,8 @@ const recent = 120
 let current
 let threads = []
 
-function emptyChat() {
-  return {id: crypto.randomUUID(), run, messages: [], updated: Date.now()}
+function emptyChat(scope = '') {
+  return {id: crypto.randomUUID(), run, table:scope, messages: [], updated: Date.now()}
 }
 
 function restore() {
@@ -92,7 +98,7 @@ function renderList() {
     const title = t.title || t.messages[0].text
     const detail = pending.has(t.id) ? 'Replying…' : archived(t) ? 'Read-only' :
       count + (count === 1 ? ' question' : ' questions')
-    summary.append(el('span','title',title),el('small',null,time+' · '+detail))
+    summary.append(el('span','title',title),el('small',null,time+' · '+(t.table || 'All tables')+' · '+detail))
     select.append(icon('chat-icon'),summary)
     select.title = title
     const trash = el('button','icon')
@@ -113,9 +119,15 @@ function bubble(text, kind='bot') {
 }
 
 function renderChat() {
+  table.value = current.table || ''
   chat.replaceChildren()
   if (!current.messages.length) {
-    bubble('How can I help? Ask about a product, store or order, then try a follow-up.')
+    if (current.table) {
+      bubble('Searching only ' + current.table + '. For questions that combine tables, choose All tables.')
+      chat.append(el('div','columns','Columns · ' + (table.selectedOptions[0]?.dataset.fields || '')))
+    } else {
+      bubble('Ask about products, stores or orders. I can combine information across permitted tables.')
+    }
   }
   if (current.trimmed) bubble('Showing the most recent messages from this chat.')
   for (const m of current.messages) bubble(m.text,m.kind)
@@ -175,7 +187,13 @@ function confirmDeletion(target) {
 }
 
 byId('clear').onclick = () => confirmDeletion(null)
-byId('reset').onclick = () => switchChat(emptyChat())
+byId('reset').onclick = () => switchChat(emptyChat(current.table))
+table.onchange = () => {
+  const draft = input.value
+  switchChat(emptyChat(table.value))
+  input.value = draft
+  resizeInput()
+}
 byId('toggle').onclick = () => historyView(true)
 byId('close').onclick = () => historyView(false)
 search.oninput = renderList
@@ -213,7 +231,7 @@ form.onsubmit = async e => {
   try {
     const res = await fetch('/ask', {
       method:'POST', headers:{'Content-Type':'application/json','X-Demo-Run':run},
-      body: JSON.stringify({session_id:t.id,message}),cache:'no-store'
+      body: JSON.stringify({session_id:t.id,message,table:t.table || ""}),cache:'no-store'
     })
     if (res.status === 409) {
       t.run = ''
