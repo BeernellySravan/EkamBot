@@ -877,6 +877,36 @@ def local_plan(db, src, tags, messages, labels=None):
             qualifiers = set(terms) - {"any", "a", "the", "for", "with", "to", "added"}
             if not any(qualifiers.intersection(label.split()) for label in fields):
                 return None
+    # A product match alone cannot establish a facility, included accessory,
+    # creator, package contents or a future release. Only allow an explicitly
+    # supported property to continue to the normal public field resolver.
+    if filters and not topic:
+        if re.search(
+            r"\b(?:coming out|next .+ (?:released|launching)|who will|who is going to)\b", text
+        ):
+            return None
+        if re.match(r"^who ", text) and not re.search(
+            r"\b(?:wrote|written|author|artist|director|directed|composer|publisher|instructor|doctor|physician|teach|teache|teaches)\b",
+            text,
+        ):
+            return None
+        enquiry = re.search(
+            r"^(?:is|are) there (?:an? |any )?(.+?) (?:at|in|near|inside) "
+            r"|^(?:is|are) (.+?) (?:supplied|provided|included) (?:at|in|with|by|for) ",
+            text,
+        )
+        if enquiry:
+            requested_words = set((enquiry[1] or enquiry[2]).split()) - {"a", "the", "any", "free"}
+            if (
+                not any(requested_words <= set(label.split()) for label in fields)
+                and not any(requested_words <= set(tokens(rule.value)) for rule in filters.values())
+                and not any(requested_words <= set(tokens(raw)) for _, raw in src.tables.values())
+            ):
+                return None
+        if re.match(r"^(what|which) .*\binside\b", text) and not any(
+            {"content", "ingredient", "component"} & set(label.split()) for label in fields
+        ):
+            return None
     # A permission question needs explicit evidence, not just a matching place.
     if re.match(r"^(?:can|may|could) (?:i|we) (?:take|bring|use|wear|carry|record|film)\b", text):
         if not any(

@@ -432,6 +432,28 @@ def respond(db, src, p, message):
             get(r, tags, "location") and get(r, tags, "units") is not None for r in rows
         ):
             parts = [describe(src, tags, common, p)]
+            # For a stock question that spans sites, keep each site's quantity
+            # and calculate a total only through a duplicate-safe SQL path.
+            measures = [k for k in p.fields if tags[k] == "units"]
+            if len(measures) == 1 and re.search(
+                r"\b(?:kitna|kitni|how much|total)\s+(?:available )?stock\b", subject_text
+            ):
+                total = p.model_copy(
+                    update=dict(
+                        op="sum",
+                        metric=measures[0],
+                        fields=[],
+                        order=None,
+                        descending=False,
+                        limit=1,
+                    )
+                )
+                try:
+                    summed = catalog_query(db, src, tags, total)
+                except ValueError:
+                    summed = []
+                if len(summed) == 1 and summed[0].get("$result") is not None:
+                    parts.append("Total " + display(summed[0]["$result"]))
             for r in sorted(rows[: p.limit], key=lambda r: get(r, tags, "units"), reverse=True):
                 details = {k: v for k, v in r.items() if k not in common}
                 parts.append(describe(src, tags, details, p))

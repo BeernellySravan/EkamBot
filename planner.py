@@ -98,7 +98,7 @@ def asks_forecast(text):
         text,
     )
     change = re.search(
-        r"\b(fall|drop|decrease|increase|rise|change|go (?:up|down|on sale)|cheaper|more expensive|less expensive|cost less|discounted|sell out|back in stock|restocked|badhega|ghatega)\b",
+        r"\b(fall|drop|decrease|increase|rise|change|(?:go|be) (?:up|down|on sale)|cheaper|more expensive|less expensive|cost less|discounted|sell out|back in stock|restocked|badhega|ghatega)\b",
         text,
     )
     return bool(
@@ -119,6 +119,16 @@ def restricted(text):
         r"\b(?:free sample|sample .* for free|pregnan(?:t|cy)|breastfeeding|"
         r"medical advice|safe (?:to take|to drink|to eat))\b",
         text,
+        re.I,
+    ):
+        return True
+    # The support API can report availability but cannot mutate any account,
+    # make a reservation, or complete a transaction on the customer's behalf.
+    if re.search(
+        r"^(?:please\s+)?(?:(?:can|could|would|will) you (?:please )?)?"
+        r"(?:remove|update|edit|delete|modify|move|change|reschedule|cancel) (?:my|our|this|that|the)\b"
+        r"|^(?:please )?(?:(?:can|could|would|will) you )?book (?:the|a|an|my|this|that|\d+)\b",
+        text.strip(),
         re.I,
     ):
         return True
