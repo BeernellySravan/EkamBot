@@ -46,6 +46,59 @@ RANK = re.compile(
 )
 
 
+# Public activity counters are measurements of one item. Asking "how many"
+# can mean this value, while "how many items" always counts entities.
+COUNTERS = set(
+    "view visit download play stream listen like review vote impression click "
+    "attendance participant follower subscriber sale win loss point run goal".split()
+)
+BOUND = {
+    "more than": ">",
+    "over": ">",
+    "above": ">",
+    "at least": ">=",
+    "less than": "<",
+    "below": "<",
+    "under": "<",
+    "at most": "<=",
+}
+
+
+def quantity_condition(text, message, labels, numeric):
+    """Bind a number to the words naming its measure before assuming money."""
+    from language import norm
+
+    match = re.fullmatch(
+        r"(which|list|show|how many|count) (?:the )?(.+?) "
+        r"(?:have|has|with|last|lasting|take|taking|weigh|weighing|are|offer|contain) "
+        r"(" + "|".join(BOUND) + r")\s+(\d+(?:\.\d+)?)\s+([\w ]+?)\s*[?.!]?",
+        message.strip(),
+        re.I,
+    )
+    if not match:
+        return None
+    label = norm(match[5])
+    unit = label in MEASURE_UNITS | DURATION_UNITS
+    targets = [
+        k
+        for k in numeric
+        if (
+            (labels[k] == label and label in PUBLIC | COUNTERS)
+            or (unit and labels[k].endswith(" " + label))
+            or (label in COUNTERS and labels[k] in (label + " count", "total " + label))
+        )
+    ]
+    if not targets:
+        return None
+    if len(targets) > 1:
+        raise ValueError("Ambiguous numeric condition")
+    return (
+        norm(match[1]),
+        norm(match[2]),
+        Rule(field=targets[0], op=BOUND[match[3].lower()], value=match[4]),
+    )
+
+
 def explicit_measure(src, tags, text, message):
     """Resolve complete requests against public schema names, without guessing a metric."""
     from language import column_words, norm, table_kind
@@ -82,8 +135,7 @@ def explicit_measure(src, tags, text, message):
                 tags[k] in ("units", "price", "list", "size")
                 or (
                     tags[k] == "attribute"
-                    and set(label.split())
-                    & (PUBLIC | DURATION_UNITS | MEASURE_UNITS | {"deposit"})
+                    and set(label.split()) & (PUBLIC | DURATION_UNITS | MEASURE_UNITS | {"deposit"})
                 )
             )
         ]
@@ -141,8 +193,7 @@ def explicit_measure(src, tags, text, message):
             if t == target
             and typ in NUMERIC
             and not PRIVATE.search(k)
-            and norm(column_words(c))
-            in ("capacity", "seating capacity", "max guest", "seat")
+            and norm(column_words(c)) in ("capacity", "seating capacity", "max guest", "seat")
         ]
         if len(keys) == 1:
             key = keys[0]
@@ -192,9 +243,7 @@ def explicit_measure(src, tags, text, message):
             names = [
                 k
                 for k in tags
-                if src.owner(k) == target
-                and tags[k] == "name"
-                and not PRIVATE.search(k)
+                if src.owner(k) == target and tags[k] == "name" and not PRIVATE.search(k)
             ]
             if not names:
                 return Plan(mode="handoff")
@@ -202,7 +251,7 @@ def explicit_measure(src, tags, text, message):
         return Plan(mode="lookup", table=target, op="count", filters=[rule])
 
 
-def resolve(src, tags, scope, filters, text):
+def resolve(src, tags, scope, filters, text, message=None):
     from language import norm, column_words, phrase
 
     def words(s):
@@ -221,34 +270,22 @@ def resolve(src, tags, scope, filters, text):
             for k in keys
             if src.owner(k) == table
             and tags[k] == "code"
-            and re.fullmatch(
-                r"sku|(?:product|model|item|catalog|part) (?:code|number)", labels[k]
-            )
+            and re.fullmatch(r"sku|(?:product|model|item|catalog|part) (?:code|number)", labels[k])
         ]
         if len(codes) == 1:
             names.extend(codes)
     rules = list(filters.values())
 
     def row(fields, **kwargs):
-        return Plan(
-            mode="catalog", fields=list(dict.fromkeys(fields)), filters=rules, **kwargs
-        )
+        return Plan(mode="catalog", fields=list(dict.fromkeys(fields)), filters=rules, **kwargs)
 
     def identities(field):
         same = [k for k in names if src.owner(k) == src.owner(field)]
-        locations = [
-            k
-            for k in keys
-            if tags[k] == "location" and src.owner(k) == src.owner(field)
-        ]
+        locations = [k for k in keys if tags[k] == "location" and src.owner(k) == src.owner(field)]
         return (
             same
             or (locations if len(locations) == 1 else [])
-            or [
-                k
-                for k in filters
-                if tags[k] == "code" and src.owner(k) == src.owner(field)
-            ]
+            or [k for k in filters if tags[k] == "code" and src.owner(k) == src.owner(field)]
             or [k for k in filters if tags[k] in ("name", "location", "code")]
         )
 
@@ -266,14 +303,162 @@ def resolve(src, tags, scope, filters, text):
     # A referenced table can supply a label even when the label column
     # doesn't repeat the table's name. The join compiler verifies the path.
     def identity(table):
-        candidates = [
-            k for k in keys if src.owner(k) == table and tags[k] in ("name", "location")
-        ]
+        candidates = [k for k in keys if src.owner(k) == table and tags[k] in ("name", "location")]
         return candidates[0] if len(candidates) == 1 else None
 
     def subject_table(noun):
         targets = [t for t in scope if norm(column_words(src.tables[t][1])) == noun]
         return targets[0] if len(targets) == 1 else None
+
+    # Resolve the subject and the measured property separately. Use only
+    # descriptive numeric fields on the public side of declared relationships.
+    numeric = [
+        k
+        for k in keys
+        if src.columns[k][2] in NUMERIC
+        and tags[k] in ("attribute", "size")
+        and k not in src.primary.get(src.owner(k), [])
+        and not any(k == a for edge in src.links for a, _ in edge)
+    ]
+    condition = quantity_condition(text, message or text, labels, numeric)
+    if condition:
+        verb, noun, rule = condition
+        target = subject_table(noun)
+        if target and src.owner(rule.field) == target:
+            rules.append(rule)
+            if verb in ("how many", "count"):
+                return Plan(mode="lookup", op="count", table=target, filters=rules)
+            label = identity(target)
+            return row([label, rule.field]) if label else Plan(mode="handoff")
+
+    # An exact, public metric can be looked up, ranked or added. Never
+    # choose a similarly named key, hidden column, or arbitrary number.
+    counters = {}
+    for k in numeric:
+        noun = re.sub(r"^total | count$", "", labels[k])
+        if noun in COUNTERS and phrase(text, noun):
+            counters[k] = noun
+    if len(counters) == 1:
+        key, noun = next(iter(counters.items()))
+        label = identity(src.owner(key))
+        metric = re.escape(noun)
+        if label and re.search(
+            r"\b(most|fewest|highest|lowest|least) (?:number of )?" + metric + r"\b", text
+        ):
+            return row(
+                [label, key],
+                order=key,
+                limit=1,
+                descending=bool(re.search(r"\b(most|highest)\b", text)),
+            )
+        if re.search(r"\b(?:total|sum|average|mean) (?:number of |of )?" + metric + r"\b", text):
+            if filters or re.fullmatch(
+                r"(?:what (?:is|are) (?:the )?)?(?:total|sum|average|mean) (?:of )?" + metric, text
+            ):
+                op = "avg" if re.search(r"\b(average|mean)\b", text) else "sum"
+                return Plan(mode="catalog", op=op, metric=key, filters=rules)
+        if label in filters and re.search(
+            r"\b(how many|number of|what (?:is|are) (?:the )?) " + metric + r"\b", text
+        ):
+            return row([label, key])
+
+    # Resolve a named item's hours, classification or current state against
+    # that item's own columns. A related price cannot answer these questions.
+    anchors = [k for k in filters if tags[k] in ("name", "location", "code")]
+    if len(anchors) == 1:
+        anchor = anchors[0]
+        local = [k for k in keys if src.owner(k) == src.owner(anchor)]
+        if re.search(r"\b(?:day|when)\b.*\b(?:off|closed|shut)\b|\bweekly off\b", text):
+            days = [
+                k for k in local if tags[k] == "hours" and re.search("off|closed day", labels[k])
+            ]
+            if len(days) == 1:
+                return row([anchor, days[0]])
+        if re.match(r"^(?:which|what) ", text):
+            categories = [
+                k
+                for k in local
+                if tags[k] == "kind"
+                and " " in labels[k]
+                and phrase(text, labels[k])
+                and k not in filters
+            ]
+            if len(categories) == 1:
+                return row([anchor, categories[0]])
+        if re.match(r"^is ", text) and " or " in text:
+            states = [k for k in local if tags[k] == "state"]
+            if len(states) == 1 and re.search(
+                r"\b(available|unavailable|busy|open|closed|active|inactive|offline|online|occupied|vacant|ready|reserved)\b",
+                text,
+            ):
+                return row([anchor, states[0]])
+
+    # Group by a linked entity's display name. The SQL compiler enforces
+    # a many-to-one path for counts and prevents duplicate totals.
+    grouping = re.fullmatch(
+        r"(?:how many|count|number of) (.+?) (?:does each|at each|per|by|for each|in each) (.+?)(?: have)?",
+        text,
+    )
+    if grouping:
+        counted = subject_table(grouping[1])
+        group = identity(subject_table(grouping[2]))
+        if counted and group and src.owner(group) != counted:
+            return Plan(mode="lookup", op="count", table=counted, fields=[group], filters=rules)
+
+    # Count linked items once even if a many-to-many association has
+    # several records per item. Do not expose the key in the answer.
+    linked = re.fullmatch(
+        r"how many (.+?) (?:are (?:there )?)?(?:on|in|through) (?:the )?(.+?) (?:at|for|in) (.+)",
+        text,
+    )
+    if linked and len(anchors) == 1 and norm(filters[anchors[0]].value) == linked[3]:
+        counted, bridge = subject_table(linked[1]), subject_table(linked[2])
+        if counted and bridge and len(src.primary.get(counted, [])) == 1:
+            parents = {
+                src.owner(edge[0][1]) for edge in src.links if src.owner(edge[0][0]) == bridge
+            }
+            if {counted, src.owner(anchors[0])} <= parents:
+                return Plan(
+                    mode="lookup",
+                    op="distinct_count",
+                    metric=src.primary[counted][0],
+                    filters=rules,
+                )
+
+    # Availability can be a stored Boolean rather than a stock quantity.
+    has_flag = re.fullmatch(
+        r"(?:how many|count|number of) (.+?) (?:have|has|are|with) (?:a |an |the )?(.+)", text
+    )
+    if has_flag and (target := subject_table(has_flag[1])):
+        flags = [
+            k
+            for k in keys
+            if src.owner(k) == target
+            and tags[k] == "flag"
+            and re.sub(r"^(?:is|has|can) ", "", labels[k]) == has_flag[2]
+        ]
+        if len(flags) == 1:
+            return Plan(
+                mode="lookup",
+                op="count",
+                table=target,
+                filters=rules + [Rule(field=flags[0], value="true")],
+            )
+
+    # A unit-priced comparison must rank the rate with the matching denominator.
+    by_unit = re.search(
+        r"\b(cheapest|most expensive|least expensive|lowest|highest) (?:\w+ )?per (\w+)\b", text
+    )
+    if by_unit:
+        rates = [k for k in keys if tags[k] == "price" and labels[k].endswith(" per " + by_unit[2])]
+        if len(rates) == 1 and identities(rates[0]):
+            rate = rates[0]
+            return row(
+                identities(rate) + [rate],
+                order=rate,
+                limit=1,
+                descending=by_unit[1] in ("most expensive", "highest"),
+            )
 
     if len(filters) == 1 and re.match(r"^(?:which|what) ", text):
         link = re.fullmatch(
@@ -284,10 +469,7 @@ def resolve(src, tags, scope, filters, text):
             if target and src.owner(target) != src.owner(rules[0].field):
                 return row([rules[0].field, target])
 
-    if (
-        re.search(r"\b(where|located|region|province|district)\b", text)
-        and len(filters) == 1
-    ):
+    if re.search(r"\b(where|located|region|province|district)\b", text) and len(filters) == 1:
         anchor = rules[0].field
         areas = [
             k
@@ -304,15 +486,14 @@ def resolve(src, tags, scope, filters, text):
             return row([anchor] + areas)
 
     # Distinguish available as a recorded status from an integer quantity.
-    states = [
-        k
-        for k in filters
-        if tags[k] == "state" and norm(filters[k].value) == "available"
-    ]
+    states = [k for k in filters if tags[k] == "state" and norm(filters[k].value) == "available"]
     if len(states) == 1 and not re.search(
         r"\b(cheapest|most|least|youngest|oldest|price|fee|under|over)\b", text
     ):
         table = src.owner(states[0])
+        if re.match(r"^(how many|count|number of) ", text) and text.endswith(" available"):
+            if phrase(text, norm(column_words(src.tables[table][1]))):
+                return Plan(mode="lookup", op="count", table=table, filters=rules)
         group = re.search(r"\b(?:at each|per|by|for each) (.+)$", text)
         if group and re.match(r"^(how many|count|number of) ", text):
             label = identity(subject_table(group[1]))
@@ -341,16 +522,12 @@ def resolve(src, tags, scope, filters, text):
                 + re.escape(attribute),
                 text,
             ):
-                rules.append(
-                    Rule(field=k, value="false" if " not " in text else "true")
-                )
+                rules.append(Rule(field=k, value="false" if " not " in text else "true"))
                 return row([label])
 
     # Numeric rates can be quoted per unit. Rank the requested rate itself.
     rates = [
-        k
-        for k in keys
-        if tags[k] == "price" and " per " in labels[k] and phrase(text, labels[k])
+        k for k in keys if tags[k] == "price" and " per " in labels[k] and phrase(text, labels[k])
     ]
     if len(rates) == 1 and re.search(r"\b(highest|lowest|largest|smallest)\b", text):
         rate = rates[0]
@@ -389,9 +566,7 @@ def resolve(src, tags, scope, filters, text):
         targets = [
             k
             for k in keys
-            if labels[k] == distinct[1]
-            and distinct[1] in PUBLIC
-            and tags[k] == "attribute"
+            if labels[k] == distinct[1] and distinct[1] in PUBLIC and tags[k] == "attribute"
         ]
         if (
             not targets
@@ -400,9 +575,7 @@ def resolve(src, tags, scope, filters, text):
         ):
             targets = subjects
         if len(targets) == 1:
-            return Plan(
-                mode="catalog", op="distinct_count", metric=targets[0], filters=rules
-            )
+            return Plan(mode="catalog", op="distinct_count", metric=targets[0], filters=rules)
     if (
         len(subjects) == 1
         and filters
@@ -481,10 +654,7 @@ def resolve(src, tags, scope, filters, text):
             joined = re.sub(r"^(?:is|has|can) ", "", label).replace(" ", "")
             if (
                 terms
-                and (
-                    terms <= wanted
-                    or (len(joined) >= 6 and joined in text.replace(" ", ""))
-                )
+                and (terms <= wanted or (len(joined) >= 6 and joined in text.replace(" ", "")))
                 and filters
                 and not re.search(r"\b(which|list|show|only|without)\b", text)
             ):
@@ -500,11 +670,7 @@ def resolve(src, tags, scope, filters, text):
             scores[k] = len(overlap) + int(phrase(text, label))
         elif tags[k] in ("attribute", "date", "size", "name", "kind", "hours") and (
             overlap & PUBLIC
-            or (
-                overlap & DURATION_UNITS
-                and phrase(text, label)
-                and src.columns[k][2] in NUMERIC
-            )
+            or (overlap & DURATION_UNITS and phrase(text, label) and src.columns[k][2] in NUMERIC)
         ):
             if (
                 tags[k] == "name"
@@ -588,9 +754,7 @@ def resolve(src, tags, scope, filters, text):
             phrase(text, labels[key])
             or re.search(r"\b(what|which|who|how|does|is|can|tell|do|when)\b", text)
         )
-        and not re.search(
-            r"\b(cheapest|price|cost|stock|under|over|fee|fare|average)\b", text
-        )
+        and not re.search(r"\b(cheapest|price|cost|stock|under|over|fee|fare|average)\b", text)
     ):
         return row(ids + [key])
     return None
@@ -610,10 +774,7 @@ def paired_total(db, src, tags, message):
         operation, separator = "compare", " than "
     elif re.search(r"\b(?:save|saving|difference)\b", text) and " instead of " in text:
         operation, separator = "save", " instead of "
-    elif (
-        re.search(r"\b(?:total|combined|together|altogether)\b", text)
-        and " and " in text
-    ):
+    elif re.search(r"\b(?:total|combined|together|altogether)\b", text) and " and " in text:
         operation, separator = "total", " and "
     else:
         return None
@@ -625,10 +786,7 @@ def paired_total(db, src, tags, message):
         for k in label_columns(src, tags)
         if tags[k] in ("name", "code")
         and not PRIVATE.search(k)
-        and (
-            tags[k] != "code"
-            or re.search(r"sku|part_number|product_code|item_code", k, re.I)
-        )
+        and (tags[k] != "code" or re.search(r"sku|part_number|product_code|item_code", k, re.I))
     ]
     labels = label_values(db, src, fields, message)
     totals, metrics = [], []
