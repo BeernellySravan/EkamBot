@@ -306,6 +306,11 @@ def lookups(src, tags, text, labels):
         if table_kind(table) == "public" and phrase(text, norm(column_words(raw)))
         for word in norm(column_words(raw)).split()
     }
+    # A requested field such as "city" should not select an item
+    # whose multi-word name happens to contain that field.
+    requested = re.match(r"^(?:what|which) (\w+) (?:is|are) ", text)
+    if requested and any(norm(column_words(v[1])) == requested[1] for v in src.columns.values()):
+        subject_words.add(requested[1])
     for k, values in labels.items():
         tag = tags[k]
         col = src.columns[k][1]
@@ -369,6 +374,19 @@ def lookups(src, tags, text, labels):
             value = norm(matches[k].value)
             if not phrase(modifiers, value) and any(phrase(c, value) for c in compounds):
                 del matches[k]
+    # Words like "open" and "closed" may belong to the question about
+    # hours rather than a state filter on an unrelated child record.
+    if re.search(
+        r"\b(?:closed day|weekly off|what day|which day|what time|opening time|closing time)\b",
+        text,
+    ):
+        for key in list(matches):
+            if tags[key] == "state" and norm(matches[key].value) in ("open", "closed"):
+                if any(
+                    tags[k] in ("name", "location") and src.owner(k) != src.owner(key)
+                    for k in matches
+                ):
+                    del matches[key]
     # The same modifier can occur in disconnected catalogues. Only drop
     # the duplicate when the identified subject already carries that filter.
     anchors = {k: f for k, f in matches.items() if tags[k] in ("name", "kind", "code")}
@@ -848,6 +866,12 @@ def local_plan(db, src, tags, messages, labels=None):
     if labels is None:
         labels = label_values(db, src, list(label_columns(src, tags)), " ".join(messages))
     filters = lookups(src, tags, text, labels)
+    if not topic and re.search(r"\b(price|how much|cost|fee|fare|kitne ka)\b", text):
+        if not fields_for(src, tags, "price", "list") and not re.search(
+            r"\b(stock|left|weight|duration|available)\b", text
+        ):
+            if re.search(r"\b(price|cost|fee|fare|ticket|admission)\b", text):
+                return None
     if "safe for" in text:
         # Only report an explicit catalog flag for the requested audience.
         # A price, general compatibility flag or description cannot establish safety.
@@ -885,6 +909,29 @@ def local_plan(db, src, tags, messages, labels=None):
             r"\b(?:coming out|next .+ (?:released|launching)|who will|who is going to)\b", text
         ):
             return None
+        # If the user asks for a business name, require the entity to
+        # be a directly referenced public table. Never infer staff identity.
+        if re.match(r"^who ", text) and len(filters) == 1:
+            from schema_match import PRIVATE
+
+            anchor = next(iter(filters))
+            parents = {
+                src.owner(edge[0][1])
+                for edge in src.links
+                if src.owner(edge[0][0]) == src.owner(anchor)
+            }
+            business = [
+                k
+                for k in cols("name", "location")
+                if src.owner(k) in parents
+                and not PRIVATE.search(k)
+                and phrase(text, norm(column_words(src.columns[k][1])))
+                and len(norm(column_words(src.columns[k][1])).split()) > 1
+            ]
+            if len(business) == 1 and tags[anchor] == "name":
+                return Plan(
+                    mode="lookup", fields=[anchor, business[0]], filters=list(filters.values())
+                )
         if re.match(r"^who ", text) and not re.search(
             r"\b(?:wrote|written|author|artist|director|directed|composer|publisher|instructor|doctor|physician|teach|teache|teaches)\b",
             text,
@@ -1012,6 +1059,27 @@ def local_plan(db, src, tags, messages, labels=None):
     scope = public_scope(src, filters, text)
     from schema_match import resolve, PRIVATE
 
+    # Separate one-off calendar dates from daily opening/closing hours.
+    opened = re.search(r"\b(opened|opening date|when did .+ open|closed on|closing date)\b", text)
+    if opened:
+        event = "clos" if opened[1].startswith("clos") else "open"
+        dates = [
+            k
+            for k in cols("date")
+            if event in column_words(src.columns[k][1]) and not PRIVATE.search(k)
+        ]
+        if len(dates) == 1:
+            key = dates[0]
+            titles = [
+                k
+                for k in cols("name", "location")
+                if src.owner(k) == src.owner(key) and not PRIVATE.search(k)
+            ]
+            value = date_value(message)
+            if len(titles) == 1 and (value or titles[0] in filters):
+                if value:
+                    filters[key] = Rule(field=key, value=value)
+                return Plan(mode="lookup", fields=titles + [key], filters=list(filters.values()))
     # Handle paired calendar and clock constraints together so neither can be lost.
     when = date_value(message)
     clock = re.search(r"\b(\d{1,2})(?::([0-5]\d))?\s*(am|pm)\b", message, re.I)
@@ -1101,6 +1169,19 @@ def local_plan(db, src, tags, messages, labels=None):
     if date_filter:
         dates = cols("date")
         if len(dates) > 1:
+            # A date on the table with the requested time or remaining
+            # quantity is more specific than a date on a parent catalogue.
+            related = []
+            if re.search(r"\b(left|remaining|available|stock|seats?)\b", text):
+                related = cols("units")
+            elif re.search(r"\b(time|when|start|end)\b", text):
+                related = [k for k in cols("hours") if src.columns[k][2].startswith("time")]
+            preferred = [
+                k for k in dates if any(src.owner(k) == src.owner(other) for other in related)
+            ]
+            if len(preferred) == 1:
+                dates = preferred
+        if len(dates) > 1:
             dates = [
                 k
                 for k in dates
@@ -1188,9 +1269,9 @@ def local_plan(db, src, tags, messages, labels=None):
             if (
                 len(filters) == 1
                 and len(old) > 1
-                and previous.mode == "catalog"
-                and previous.op == "rows"
-                and previous.limit != 1
+                and previous.mode in ("catalog", "stock")
+                and previous.op in ("rows", "sum")
+                and (previous.limit != 1 or previous.op == "sum")
                 and not previous.policy
             ):
                 key, condition = next(iter(filters.items()))
@@ -1421,6 +1502,14 @@ def local_plan(db, src, tags, messages, labels=None):
     rules = measure_filters(src, tags, filters, text, message, price, unit)
     if rules is None:
         return None
+    if (
+        unit
+        and phrase(text, "kitna stock")
+        and any(tags[k] == "city" for k in filters)
+        and not cols("location")
+        and not topic
+    ):
+        return Plan(mode="stock", op="sum", metric=unit, filters=rules)
     if wants_available and unit:
         rules.append(Rule(field=unit, op=">", value="0"))
     if not rules and not topic and re.search(r"\b(price|rate|cost|how much|fare|kitna)\b", text):

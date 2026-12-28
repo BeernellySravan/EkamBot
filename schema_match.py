@@ -31,6 +31,8 @@ ALIASES = {
     "long": "duration",
     "often": "interval",
     "lengthy": "duration",
+    "tall": "height",
+    "tallest": "height",
     "heavy": "weight",
     "heaviest": "weight",
     "lightest": "weight",
@@ -42,7 +44,7 @@ MEASURE_UNITS = {"g", "mg", "kg", "km", "cm", "mm", "ml", "hz", "kw", "kwh", "gb
 DURATION_UNITS = {"minute", "second", "hour", "day", "month"}
 NUMERIC = {"integer", "smallint", "bigint", "numeric", "real", "double precision"}
 RANK = re.compile(
-    r"\b(heaviest|lightest|shortest|longest|fastest|slowest|most recent|latest|newest|earliest|oldest|highest|lowest|largest|smallest|fewest|youngest|least(?! expensive)|most)\b"
+    r"\b(tallest|heaviest|lightest|shortest|longest|fastest|slowest|most recent|latest|newest|earliest|oldest|highest|lowest|largest|smallest|fewest|youngest|least(?! expensive)|most)\b"
 )
 
 
@@ -114,7 +116,7 @@ def explicit_measure(src, tags, text, message):
 
     count = re.fullmatch(
         r"(?:how many|count|(?:what is the )?(?:total )?number of) (?:the |all )?"
-        r"(.+?)(?: are there| do you have| in total)?",
+        r"(.+?)(?: are there| do you have)?(?: in total)?",
         text,
     )
     if count and (target := table(count[1])):
@@ -151,7 +153,16 @@ def explicit_measure(src, tags, text, message):
         targets = [
             k
             for k, (owner, name, _) in src.columns.items()
-            if tags[k] == "kind"
+            if (
+                tags[k] == "kind"
+                or (
+                    tags[k] == "attribute"
+                    and re.search(r"\b(different|unique|distinct)\b", text)
+                    and src.columns[k][2] in ("text", "character varying", "character")
+                    and norm(column_words(name))
+                    in (PUBLIC | {"theme", "flavour", "flavor", "collection", "subject"})
+                )
+            )
             and table_kind(owner) == "public"
             and not PRIVATE.search(k)
             and noun
@@ -396,7 +407,7 @@ def resolve(src, tags, scope, filters, text, message=None):
     # Group by a linked entity's display name. The SQL compiler enforces
     # a many-to-one path for counts and prevents duplicate totals.
     grouping = re.fullmatch(
-        r"(?:how many|count|number of) (.+?) (?:does each|at each|per|by|for each|in each) (.+?)(?: have)?",
+        r"(?:how many|count|number of) (.+?)(?: are there| are)? (?:does each|at each|per|by|for each|in each) (.+?)(?: have)?",
         text,
     )
     if grouping:
@@ -508,6 +519,23 @@ def resolve(src, tags, scope, filters, text, message=None):
         if re.match(r"^(which|list|show) ", text) and identity(table):
             return row([identity(table)])
 
+    # The geographic field belongs to the named record. Avoid projecting
+    # unrelated inventory or child tables for a request about that record.
+    location = re.fullmatch(
+        r"(?:what|which) (city|town|region|district|province|county) (?:is|are) (.+?) (?:located )?in",
+        text,
+    )
+    if location and len(anchors) == 1 and norm(filters[anchors[0]].value) == location[2]:
+        areas = [
+            k
+            for k in keys
+            if src.owner(k) == src.owner(anchors[0])
+            and location[1] in labels[k].split()
+            and tags[k] in ("city", "attribute")
+        ]
+        if len(areas) == 1:
+            return row([anchors[0], areas[0]])
+
     # A property can constrain a list even without a named item.
     if len(subjects) == 1 and re.match(r"^(which|list|show) ", text):
         label = subjects[0]
@@ -529,6 +557,8 @@ def resolve(src, tags, scope, filters, text, message=None):
     rates = [
         k for k in keys if tags[k] == "price" and " per " in labels[k] and phrase(text, labels[k])
     ]
+    if len(rates) == 1 and re.search(r"\b(average|mean|avg)\b", text) and filters:
+        return Plan(mode="catalog", op="avg", metric=rates[0], filters=rules)
     if len(rates) == 1 and re.search(r"\b(highest|lowest|largest|smallest)\b", text):
         rate = rates[0]
         if identities(rate):
@@ -590,6 +620,37 @@ def resolve(src, tags, scope, filters, text, message=None):
 
     # Rank stock and show the corresponding location rather than returning every site.
     stock = [k for k in keys if tags[k] == "units"]
+    # A stock table can link to a site under an unfamiliar noun. Use the
+    # named parent of the foreign key and rank only one row per site and item.
+    at_site = re.search(
+        r"^which (.+?) (?:has|have|hold|offer) (?:the )?(most|fewest|least)\b", text
+    )
+    if (
+        at_site
+        and len(stock) == 1
+        and filters
+        and re.search(r"\b(stock|left|remaining|available)\b", text)
+    ):
+        place = subject_table(at_site[1])
+        label = identity(place)
+        inv = src.owner(stock[0])
+        covered = {
+            a
+            for edge in src.links
+            for a, b in edge
+            if src.owner(a) == inv
+            and (
+                src.owner(b) == place
+                or any(
+                    src.owner(k) == src.owner(b)
+                    and tags[k] in ("name", "code")
+                    and filters[k].op == "="
+                    for k in filters
+                )
+            )
+        }
+        if label and src.primary.get(inv) and set(src.primary[inv]) <= covered:
+            return row([label, stock[0]], order=stock[0], descending=at_site[2] == "most", limit=1)
     places = [k for k in keys if tags[k] == "location"]
     if (
         len(stock) == len(places) == 1
@@ -734,6 +795,7 @@ def resolve(src, tags, scope, filters, text, message=None):
     ):
         desc = rank[1] in (
             "highest",
+            "tallest",
             "heaviest",
             "largest",
             "longest",
@@ -769,6 +831,9 @@ def paired_total(db, src, tags, message):
     from planner import validate
 
     text = norm(message)
+    text = re.sub(
+        r"^how much (more|less) (is|does) (.+) per (\w+)$", r"how much \1 per \4 \2 \3", text
+    )
     unit = re.match(r"^how much (?:more|less) per (\w+) (?:is|does) ", text)
     if unit:
         operation, separator = "compare", " than "
@@ -835,6 +900,14 @@ def paired_total(db, src, tags, message):
                 f
                 for f in rates
                 if norm(column_words(src.columns[f][1])).endswith(" per " + unit[1])
+                or {
+                    "daily": "day",
+                    "hourly": "hour",
+                    "monthly": "month",
+                    "weekly": "week",
+                    "yearly": "year",
+                }.get(norm(column_words(src.columns[f][1])).split()[0])
+                == unit[1]
             ]
         if len(rates) != 1:
             return None

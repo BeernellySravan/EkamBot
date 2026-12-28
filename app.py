@@ -98,7 +98,7 @@ def answer_locally(src, messages, proposed=None):
         tags = {k: role(*v) for k, v in src.columns.items()}
 
         if not proposed and re.search(
-            r"\b(?:instead of|(?:more|less) per \w+|together|altogether|combined|total)\b",
+            r"\b(?:instead of|(?:more|less) per \w+|per \w+[?.!]*$|together|altogether|combined|total)\b",
             messages[-1],
             re.I,
         ):
