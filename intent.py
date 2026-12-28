@@ -44,13 +44,55 @@ def measured_plan(src, tags, scope, filters, text, message):
     from schema_match import NUMERIC, PRIVATE, MEASURE_UNITS
     from planner import Plan
 
-    if not filters:
-        return None
     keys = [k for k in tags if src.owner(k) in scope and not PRIVATE.search(k)]
     labels = {k: norm(column_words(src.columns[k][1])) for k in keys}
     numeric = [k for k in keys if src.columns[k][2] in NUMERIC]
     names = [k for k in filters if k in labels and tags[k] in ("name", "location", "code")]
     rules = list(filters.values())
+
+    # A measured package size is an equality condition even when it is the
+    # only filter. Match the written unit and preserve fractional amounts.
+    ranking = re.search(
+        r"\b(cheapest|lowest price|most expensive|highest price|sasta|sasti)\b", text
+    )
+    if ranking:
+        bound = re.search(
+            r"(?<![\d.,-])\b(\d+(?:\.\d+)?)\s*(" + "|".join(sorted(MEASURE_UNITS)) + r")\b",
+            message,
+            re.I,
+        )
+        if bound and not re.search(
+            r"\b(above|below|under|over|at least|at most|less than|more than|per|between)\b", text
+        ):
+            dimensions = [
+                k
+                for k in numeric
+                if tags[k] in ("attribute", "size") and labels[k].endswith(" " + bound[2].lower())
+            ]
+            if len(dimensions) == 1:
+                key = dimensions[0]
+                prices = [
+                    k for k in numeric if tags[k] == "price" and src.owner(k) == src.owner(key)
+                ]
+                titles = [k for k in keys if tags[k] == "name" and src.owner(k) == src.owner(key)]
+                if (
+                    len(titles) != 1
+                    or len(prices) != 1
+                    or len(re.findall(r"\d+(?:\.\d+)?", message)) != 1
+                ):
+                    return Plan(mode="handoff")
+                return Plan(
+                    mode="catalog",
+                    fields=titles + [key, prices[0]],
+                    order=prices[0],
+                    limit=1,
+                    descending=ranking[1] in ("highest price", "most expensive"),
+                    filters=rules + [Rule(field=key, value=bound[1])],
+                )
+            if dimensions:
+                return Plan(mode="handoff")
+    if not filters:
+        return None
 
     # Per-unit rates apply only when the quantity uses the same unit, and
     # must not be multiplied again by the generic item-quantity parser.

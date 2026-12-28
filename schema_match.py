@@ -379,7 +379,9 @@ def resolve(src, tags, scope, filters, text, message=None):
     if len(anchors) == 1:
         anchor = anchors[0]
         local = [k for k in keys if src.owner(k) == src.owner(anchor)]
-        if re.search(r"\b(?:day|when)\b.*\b(?:off|closed|shut)\b|\bweekly off\b", text):
+        if re.search(
+            r"\b(?:day|when)\b.*\b(?:off|closed|shut)\b|\b(?:weekly off|closed day)\b", text
+        ):
             days = [
                 k for k in local if tags[k] == "hours" and re.search("off|closed day", labels[k])
             ]
