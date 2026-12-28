@@ -55,7 +55,9 @@ def measured_plan(src, tags, scope, filters, text, message):
     ranking = re.search(
         r"\b(cheapest|lowest price|most expensive|highest price|sasta|sasti)\b", text
     )
-    if ranking:
+    # Stock-qualified offers need the inventory planner and can have the
+    # name, quantity and size on three different tables.
+    if ranking and not re.search(r"\b(stock|available|remaining|left|sold out)\b", text):
         bound = re.search(
             r"(?<![\d.,-])\b(\d+(?:\.\d+)?)\s*(" + "|".join(sorted(MEASURE_UNITS)) + r")\b",
             message,
