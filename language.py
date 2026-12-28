@@ -327,7 +327,7 @@ def lookups(src, tags, text, labels):
         # category value ("type" in a label such as "Type A", for example).
         field_label = norm(column_words(col))
         if tag == "kind" and " " in field_label and phrase(search, field_label):
-            search = re.sub(r"" + re.escape(field_label) + r"", " ", search)
+            search = re.sub(r"\b" + re.escape(field_label) + r"\b", " ", search)
         ignored = subject_words if tag in ("name", "location") else frozenset()
         value = find_label(search, values, tag, ignored)
         if not value and tag == "kind" and phrase(search, "vegetarian"):
@@ -1190,7 +1190,7 @@ def local_plan(db, src, tags, messages, labels=None):
                 and len(old) > 1
                 and previous.mode == "catalog"
                 and previous.op == "rows"
-                and not previous.order
+                and previous.limit != 1
                 and not previous.policy
             ):
                 key, condition = next(iter(filters.items()))

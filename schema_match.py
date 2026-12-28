@@ -64,7 +64,7 @@ BOUND = {
 }
 
 
-def quantity_condition(text, message, labels, numeric):
+def quantity_condition(message, labels, numeric):
     """Bind a number to the words naming its measure before assuming money."""
     from language import norm
 
@@ -320,7 +320,7 @@ def resolve(src, tags, scope, filters, text, message=None):
         and k not in src.primary.get(src.owner(k), [])
         and not any(k == a for edge in src.links for a, _ in edge)
     ]
-    condition = quantity_condition(text, message or text, labels, numeric)
+    condition = quantity_condition(message or text, labels, numeric)
     if condition:
         verb, noun, rule = condition
         target = subject_table(noun)
@@ -611,8 +611,8 @@ def resolve(src, tags, scope, filters, text, message=None):
         if tags[k] in ("name", "location", "code", "kind"):
             wanted -= words(f.value)
     # Superlatives like "best" require an explicit comparison dimension.
-    text = re.sub(r"best (?=rating|score|rated)", "highest ", text)
-    text = re.sub(r"worst (?=rating|score|rated)", "lowest ", text)
+    text = re.sub(r"\bbest (?=rating|score|rated)", "highest ", text)
+    text = re.sub(r"\bworst (?=rating|score|rated)", "lowest ", text)
     rank = RANK.search(text)
     if rank and rank[1] in ("shortest", "longest", "fastest", "slowest"):
         wanted.update(("duration", "turnaround", "length", "speed"))

@@ -98,7 +98,7 @@ def asks_forecast(text):
         text,
     )
     change = re.search(
-        r"\b(fall|drop|decrease|increase|rise|change|(?:go|be) (?:up|down|on sale)|cheaper|more expensive|less expensive|cost less|discounted|sell out|back in stock|restocked|badhega|ghatega)\b",
+        r"\b(fall|drop|decrease|increase|rise|change|(?:go|be) (?:up|down|on sale)|cheaper|more expensive|less expensive|cost less|discounted|sell out|back (?:in stock|online|in service|in operation)|restocked|badhega|ghatega)\b",
         text,
     )
     return bool(
